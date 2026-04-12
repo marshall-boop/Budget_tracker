@@ -12,9 +12,15 @@ import SwiftUI
 class BudgetStore {
     var categories: [Category] = []
     var expenses: [Expense] = []
+    var investmentAccounts: [InvestmentAccount] = []
+    var trackingInstitutions: [TrackingInstitution] = []
+    var monthCompletions: [String: MonthCompletionRecord] = [:]
     
     private let categoriesKey = "budget_categories"
     private let expensesKey = "budget_expenses"
+    private let investmentAccountsKey = "budget_investment_accounts"
+    private let trackingInstitutionsKey = "budget_tracking_institutions"
+    private let monthCompletionsKey = "budget_month_completions"
     
     init() {
         loadData()
@@ -57,8 +63,8 @@ class BudgetStore {
         }
     }
     
-    func addExpense(amount: Decimal, categoryId: UUID, month: Int, year: Int, note: String = "") {
-        let expense = Expense(amount: amount, categoryId: categoryId, month: month, year: year, note: note)
+    func addExpense(amount: Decimal, categoryId: UUID, month: Int, year: Int, note: String = "", dateCreated: Date = Date()) {
+        let expense = Expense(amount: amount, categoryId: categoryId, month: month, year: year, note: note, dateCreated: dateCreated)
         expenses.append(expense)
         saveExpenses()
     }
@@ -68,13 +74,16 @@ class BudgetStore {
         saveExpenses()
     }
     
-    func updateExpense(_ expense: Expense, amount: Decimal, categoryId: UUID, month: Int, year: Int, note: String) {
+    func updateExpense(_ expense: Expense, amount: Decimal, categoryId: UUID, month: Int, year: Int, note: String, dateCreated: Date? = nil) {
         if let index = expenses.firstIndex(where: { $0.id == expense.id }) {
             expenses[index].amount = amount
             expenses[index].categoryId = categoryId
             expenses[index].month = month
             expenses[index].year = year
             expenses[index].note = note
+            if let dateCreated = dateCreated {
+                expenses[index].dateCreated = dateCreated
+            }
             saveExpenses()
         }
     }
@@ -201,64 +210,68 @@ class BudgetStore {
         categories.first { $0.name.lowercased() == "investments" }?.id
     }
     
-    func filteredExpenses(excluding categoryId: UUID?) -> [Expense] {
-        guard let categoryId = categoryId else { return expenses }
-        return expenses.filter { $0.categoryId != categoryId }
+    var housingCategoryId: UUID? {
+        categories.first { $0.name.lowercased() == "rent and recurring home expenses" }?.id
     }
     
-    func filteredExpensesForYear(_ year: Int, excluding categoryId: UUID?) -> [Expense] {
+    func filteredExpenses(excluding categoryIds: [UUID]) -> [Expense] {
+        guard !categoryIds.isEmpty else { return expenses }
+        return expenses.filter { !categoryIds.contains($0.categoryId) }
+    }
+    
+    func filteredExpensesForYear(_ year: Int, excluding categoryIds: [UUID]) -> [Expense] {
         let yearExpenses = expensesForYear(year)
-        guard let categoryId = categoryId else { return yearExpenses }
-        return yearExpenses.filter { $0.categoryId != categoryId }
+        guard !categoryIds.isEmpty else { return yearExpenses }
+        return yearExpenses.filter { !categoryIds.contains($0.categoryId) }
     }
     
-    func filteredExpensesForMonth(_ month: Int, year: Int, excluding categoryId: UUID?) -> [Expense] {
+    func filteredExpensesForMonth(_ month: Int, year: Int, excluding categoryIds: [UUID]) -> [Expense] {
         let monthExpenses = expensesForMonth(month, year: year)
-        guard let categoryId = categoryId else { return monthExpenses }
-        return monthExpenses.filter { $0.categoryId != categoryId }
+        guard !categoryIds.isEmpty else { return monthExpenses }
+        return monthExpenses.filter { !categoryIds.contains($0.categoryId) }
     }
     
-    func filteredTotalForYear(_ year: Int, excluding categoryId: UUID?) -> Decimal {
-        filteredExpensesForYear(year, excluding: categoryId).reduce(0) { $0 + $1.amount }
+    func filteredTotalForYear(_ year: Int, excluding categoryIds: [UUID]) -> Decimal {
+        filteredExpensesForYear(year, excluding: categoryIds).reduce(0) { $0 + $1.amount }
     }
     
-    func filteredTotalForMonth(_ month: Int, year: Int, excluding categoryId: UUID?) -> Decimal {
-        filteredExpensesForMonth(month, year: year, excluding: categoryId).reduce(0) { $0 + $1.amount }
+    func filteredTotalForMonth(_ month: Int, year: Int, excluding categoryIds: [UUID]) -> Decimal {
+        filteredExpensesForMonth(month, year: year, excluding: categoryIds).reduce(0) { $0 + $1.amount }
     }
     
-    func filteredMonthlyTotals(for year: Int, excluding categoryId: UUID?) -> [Int: Decimal] {
+    func filteredMonthlyTotals(for year: Int, excluding categoryIds: [UUID]) -> [Int: Decimal] {
         var totals: [Int: Decimal] = [:]
         for month in 1...12 {
-            totals[month] = filteredTotalForMonth(month, year: year, excluding: categoryId)
+            totals[month] = filteredTotalForMonth(month, year: year, excluding: categoryIds)
         }
         return totals
     }
     
-    func filteredSpendingRate(for year: Int, excluding categoryId: UUID?) -> Decimal {
+    func filteredSpendingRate(for year: Int, excluding categoryIds: [UUID]) -> Decimal {
         let current = currentYear
         let currentMo = currentMonth
         
         guard year == current, currentMo > 0 else {
-            let yearExpenses = filteredExpensesForYear(year, excluding: categoryId)
+            let yearExpenses = filteredExpensesForYear(year, excluding: categoryIds)
             guard !yearExpenses.isEmpty else { return 0 }
             let months = Set(yearExpenses.map { $0.month })
             guard !months.isEmpty else { return 0 }
-            let total = filteredTotalForYear(year, excluding: categoryId)
+            let total = filteredTotalForYear(year, excluding: categoryIds)
             return total / Decimal(months.count)
         }
         
-        return filteredTotalForYear(year, excluding: categoryId) / Decimal(currentMo)
+        return filteredTotalForYear(year, excluding: categoryIds) / Decimal(currentMo)
     }
     
-    func filteredProjectedYearTotal(for year: Int, excluding categoryId: UUID?) -> Decimal {
+    func filteredProjectedYearTotal(for year: Int, excluding categoryIds: [UUID]) -> Decimal {
         let current = currentYear
         let currentMo = currentMonth
         
         guard year == current else {
-            return filteredTotalForYear(year, excluding: categoryId)
+            return filteredTotalForYear(year, excluding: categoryIds)
         }
         
-        let totalSoFar = filteredTotalForYear(year, excluding: categoryId)
+        let totalSoFar = filteredTotalForYear(year, excluding: categoryIds)
         guard currentMo > 0 else { return totalSoFar }
         
         let averagePerMonth = totalSoFar / Decimal(currentMo)
@@ -268,8 +281,8 @@ class BudgetStore {
         return projected
     }
     
-    func filteredTotalByCategoryForYear(_ year: Int, excluding categoryId: UUID?) -> [(Category, Decimal)] {
-        let yearExpenses = filteredExpensesForYear(year, excluding: categoryId)
+    func filteredTotalByCategoryForYear(_ year: Int, excluding categoryIds: [UUID]) -> [(Category, Decimal)] {
+        let yearExpenses = filteredExpensesForYear(year, excluding: categoryIds)
         var totals: [UUID: Decimal] = [:]
         
         for expense in yearExpenses {
@@ -282,6 +295,239 @@ class BudgetStore {
         }.sorted { $0.1 > $1.1 }
     }
     
+    // MARK: - Tracking Institutions
+    
+    func institutionsForMonth(_ month: Int, year: Int) -> [TrackingInstitution] {
+        trackingInstitutions
+            .filter { $0.isActive(month: month, year: year) }
+            .sorted { $0.sortOrder < $1.sortOrder }
+    }
+    
+    func addTrackingInstitution(name: String, month: Int, year: Int) {
+        let maxOrder = trackingInstitutions.map(\.sortOrder).max() ?? -1
+        let institution = TrackingInstitution(name: name, sortOrder: maxOrder + 1, addedMonth: month, addedYear: year)
+        trackingInstitutions.append(institution)
+        saveTrackingInstitutions()
+    }
+    
+    func deleteTrackingInstitution(_ institution: TrackingInstitution, fromMonth month: Int, year: Int) {
+        guard let index = trackingInstitutions.firstIndex(where: { $0.id == institution.id }) else { return }
+        
+        let addedAt = institution.addedYear * 12 + institution.addedMonth
+        let removedAt = year * 12 + month
+        
+        if removedAt <= addedAt {
+            trackingInstitutions.remove(at: index)
+            for key in monthCompletions.keys {
+                monthCompletions[key]?.completedInstitutionIds.remove(institution.id)
+            }
+        } else {
+            trackingInstitutions[index].removedMonth = month
+            trackingInstitutions[index].removedYear = year
+            for key in monthCompletions.keys {
+                let parts = key.split(separator: "-")
+                if parts.count == 2, let ky = Int(parts[0]), let km = Int(parts[1]) {
+                    let keyAt = ky * 12 + km
+                    if keyAt >= removedAt {
+                        monthCompletions[key]?.completedInstitutionIds.remove(institution.id)
+                    }
+                }
+            }
+        }
+        
+        saveTrackingInstitutions()
+        saveMonthCompletions()
+    }
+    
+    func renameTrackingInstitution(_ institution: TrackingInstitution, newName: String) {
+        if let index = trackingInstitutions.firstIndex(where: { $0.id == institution.id }) {
+            trackingInstitutions[index].name = newName
+            saveTrackingInstitutions()
+        }
+    }
+    
+    private func monthKey(_ month: Int, _ year: Int) -> String {
+        "\(year)-\(month)"
+    }
+    
+    func isInstitutionCompleted(_ institutionId: UUID, month: Int, year: Int) -> Bool {
+        let key = monthKey(month, year)
+        return monthCompletions[key]?.completedInstitutionIds.contains(institutionId) ?? false
+    }
+    
+    func toggleInstitutionCompletion(_ institutionId: UUID, month: Int, year: Int) {
+        let key = monthKey(month, year)
+        if monthCompletions[key] == nil {
+            monthCompletions[key] = MonthCompletionRecord()
+        }
+        if monthCompletions[key]!.completedInstitutionIds.contains(institutionId) {
+            monthCompletions[key]!.completedInstitutionIds.remove(institutionId)
+        } else {
+            monthCompletions[key]!.completedInstitutionIds.insert(institutionId)
+        }
+        saveMonthCompletions()
+    }
+    
+    func allInstitutionsCompleted(month: Int, year: Int) -> Bool {
+        let active = institutionsForMonth(month, year: year)
+        guard !active.isEmpty else { return false }
+        let key = monthKey(month, year)
+        guard let record = monthCompletions[key] else { return false }
+        return active.allSatisfy { record.completedInstitutionIds.contains($0.id) }
+    }
+    
+    func completedInstitutionCount(month: Int, year: Int) -> Int {
+        let active = institutionsForMonth(month, year: year)
+        let key = monthKey(month, year)
+        guard let record = monthCompletions[key] else { return 0 }
+        return active.filter { record.completedInstitutionIds.contains($0.id) }.count
+    }
+    
+    // MARK: - Investment Accounts
+
+    func addInvestmentAccount(_ account: InvestmentAccount) {
+        investmentAccounts.append(account)
+        saveInvestmentAccounts()
+    }
+
+    func updateInvestmentAccount(_ account: InvestmentAccount) {
+        if let index = investmentAccounts.firstIndex(where: { $0.id == account.id }) {
+            investmentAccounts[index] = account
+            saveInvestmentAccounts()
+        }
+    }
+
+    func deleteInvestmentAccount(_ account: InvestmentAccount) {
+        investmentAccounts.removeAll { $0.id == account.id }
+        saveInvestmentAccounts()
+    }
+
+    func addSnapshot(to accountId: UUID, snapshot: AccountSnapshot) {
+        if let index = investmentAccounts.firstIndex(where: { $0.id == accountId }) {
+            investmentAccounts[index].snapshots.append(snapshot)
+            saveInvestmentAccounts()
+        }
+    }
+
+    func deleteSnapshot(from accountId: UUID, snapshotId: UUID) {
+        if let index = investmentAccounts.firstIndex(where: { $0.id == accountId }) {
+            investmentAccounts[index].snapshots.removeAll { $0.id == snapshotId }
+            saveInvestmentAccounts()
+        }
+    }
+
+    var aggregatedInvestmentDataPoints: [(Date, Decimal)] {
+        guard !investmentAccounts.isEmpty else { return [] }
+
+        var allDates = Set<Date>()
+        for account in investmentAccounts {
+            for point in account.allDataPoints {
+                allDates.insert(Calendar.current.startOfDay(for: point.date))
+            }
+        }
+
+        let sortedDates = allDates.sorted()
+        guard !sortedDates.isEmpty else { return [] }
+
+        return sortedDates.map { date in
+            let sum = investmentAccounts.reduce(Decimal.zero) { total, account in
+                total + account.interpolatedValue(at: date)
+            }
+            return (date, sum)
+        }
+    }
+
+    var retirementAccounts: [InvestmentAccount] {
+        investmentAccounts.filter { $0.isRetirement }
+    }
+
+    var aggregatedRetirementDataPoints: [(Date, Decimal)] {
+        let accounts = retirementAccounts
+        guard !accounts.isEmpty else { return [] }
+
+        var allDates = Set<Date>()
+        for account in accounts {
+            for point in account.allDataPoints {
+                allDates.insert(Calendar.current.startOfDay(for: point.date))
+            }
+        }
+
+        let sortedDates = allDates.sorted()
+        guard !sortedDates.isEmpty else { return [] }
+
+        return sortedDates.map { date in
+            let sum = accounts.reduce(Decimal.zero) { total, account in
+                total + account.interpolatedValue(at: date)
+            }
+            return (date, sum)
+        }
+    }
+
+    var totalRetirementValue: Decimal {
+        retirementAccounts.reduce(Decimal.zero) { total, account in
+            let latest = account.allDataPoints.last?.amount ?? 0
+            return total + latest
+        }
+    }
+
+    var brokerageAccounts: [InvestmentAccount] {
+        investmentAccounts.filter { !$0.isRetirement }
+    }
+
+    var aggregatedBrokerageDataPoints: [(Date, Decimal)] {
+        let accounts = brokerageAccounts
+        guard !accounts.isEmpty else { return [] }
+
+        var allDates = Set<Date>()
+        for account in accounts {
+            for point in account.allDataPoints {
+                allDates.insert(Calendar.current.startOfDay(for: point.date))
+            }
+        }
+
+        let sortedDates = allDates.sorted()
+        guard !sortedDates.isEmpty else { return [] }
+
+        return sortedDates.map { date in
+            let sum = accounts.reduce(Decimal.zero) { total, account in
+                total + account.interpolatedValue(at: date)
+            }
+            return (date, sum)
+        }
+    }
+
+    var totalBrokerageValue: Decimal {
+        brokerageAccounts.reduce(Decimal.zero) { total, account in
+            let latest = account.allDataPoints.last?.amount ?? 0
+            return total + latest
+        }
+    }
+
+    var totalInvestmentValue: Decimal {
+        investmentAccounts.reduce(Decimal.zero) { total, account in
+            let latest = account.allDataPoints.last?.amount ?? 0
+            return total + latest
+        }
+    }
+
+    private func saveTrackingInstitutions() {
+        if let data = try? JSONEncoder().encode(trackingInstitutions) {
+            UserDefaults.standard.set(data, forKey: trackingInstitutionsKey)
+        }
+    }
+    
+    private func saveMonthCompletions() {
+        if let data = try? JSONEncoder().encode(monthCompletions) {
+            UserDefaults.standard.set(data, forKey: monthCompletionsKey)
+        }
+    }
+    
+    private func saveInvestmentAccounts() {
+        if let data = try? JSONEncoder().encode(investmentAccounts) {
+            UserDefaults.standard.set(data, forKey: investmentAccountsKey)
+        }
+    }
+
     private func saveCategories() {
         if let data = try? JSONEncoder().encode(categories) {
             UserDefaults.standard.set(data, forKey: categoriesKey)
@@ -303,6 +549,21 @@ class BudgetStore {
         if let data = UserDefaults.standard.data(forKey: expensesKey),
            let decoded = try? JSONDecoder().decode([Expense].self, from: data) {
             expenses = decoded
+        }
+
+        if let data = UserDefaults.standard.data(forKey: investmentAccountsKey),
+           let decoded = try? JSONDecoder().decode([InvestmentAccount].self, from: data) {
+            investmentAccounts = decoded
+        }
+        
+        if let data = UserDefaults.standard.data(forKey: trackingInstitutionsKey),
+           let decoded = try? JSONDecoder().decode([TrackingInstitution].self, from: data) {
+            trackingInstitutions = decoded
+        }
+        
+        if let data = UserDefaults.standard.data(forKey: monthCompletionsKey),
+           let decoded = try? JSONDecoder().decode([String: MonthCompletionRecord].self, from: data) {
+            monthCompletions = decoded
         }
     }
     

@@ -11,6 +11,7 @@ struct AnalyticsView: View {
     var store: BudgetStore
     
     @State private var excludeInvestments: Bool = false
+    @State private var excludeHousing: Bool = false
     
     private var currentYear: Int { store.currentYear }
     private var currentMonth: Int { store.currentMonth }
@@ -19,8 +20,15 @@ struct AnalyticsView: View {
         store.availableYears.filter { $0 < currentYear }.sorted(by: >)
     }
     
-    private var excludedCategoryId: UUID? {
-        excludeInvestments ? store.investmentsCategoryId : nil
+    private var excludedCategoryIds: [UUID] {
+        var ids: [UUID] = []
+        if excludeInvestments, let investmentsId = store.investmentsCategoryId {
+            ids.append(investmentsId)
+        }
+        if excludeHousing, let housingId = store.housingCategoryId {
+            ids.append(housingId)
+        }
+        return ids
     }
     
     var body: some View {
@@ -58,6 +66,12 @@ struct AnalyticsView: View {
             }
             .toggleStyle(.checkbox)
             .help("Remove the Investments category from all calculations")
+            
+            Toggle(isOn: $excludeHousing) {
+                Label("Exclude Housing Costs", systemImage: "house")
+            }
+            .toggleStyle(.checkbox)
+            .help("Remove the Rent and Recurring Home Expenses category from all calculations")
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
@@ -73,14 +87,14 @@ struct AnalyticsView: View {
             HStack(spacing: 32) {
                 StatCard(
                     title: "Spent So Far",
-                    value: formatCurrency(store.filteredTotalForYear(currentYear, excluding: excludedCategoryId)),
+                    value: formatCurrency(store.filteredTotalForYear(currentYear, excluding: excludedCategoryIds)),
                     subtitle: "Through \(monthName(currentMonth))",
                     color: .blue
                 )
                 
                 StatCard(
                     title: "Monthly Average",
-                    value: formatCurrency(store.filteredSpendingRate(for: currentYear, excluding: excludedCategoryId)),
+                    value: formatCurrency(store.filteredSpendingRate(for: currentYear, excluding: excludedCategoryIds)),
                     subtitle: "Per month this year",
                     color: .green
                 )
@@ -117,7 +131,7 @@ struct AnalyticsView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     
-                    Text(formatCurrency(store.filteredProjectedYearTotal(for: currentYear, excluding: excludedCategoryId)))
+                    Text(formatCurrency(store.filteredProjectedYearTotal(for: currentYear, excluding: excludedCategoryIds)))
                         .font(.system(size: 36, weight: .bold, design: .rounded))
                         .foregroundStyle(.purple)
                 }
@@ -127,7 +141,7 @@ struct AnalyticsView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     
-                    Text("\(formatCurrency(store.filteredSpendingRate(for: currentYear, excluding: excludedCategoryId))) / month")
+                    Text("\(formatCurrency(store.filteredSpendingRate(for: currentYear, excluding: excludedCategoryIds))) / month")
                         .font(.title2.weight(.semibold))
                 }
                 
@@ -148,8 +162,8 @@ struct AnalyticsView: View {
     @ViewBuilder
     private var projectionComparison: some View {
         if let lastYear = previousYears.first {
-            let lastYearTotal = store.filteredTotalForYear(lastYear, excluding: excludedCategoryId)
-            let projected = store.filteredProjectedYearTotal(for: currentYear, excluding: excludedCategoryId)
+            let lastYearTotal = store.filteredTotalForYear(lastYear, excluding: excludedCategoryIds)
+            let projected = store.filteredProjectedYearTotal(for: currentYear, excluding: excludedCategoryIds)
             let difference = projected - lastYearTotal
             let percentChange = lastYearTotal > 0 ? (difference / lastYearTotal) * 100 : 0
             
@@ -188,8 +202,8 @@ struct AnalyticsView: View {
                 VStack(spacing: 12) {
                     YearComparisonRow(
                         year: currentYear,
-                        total: store.filteredTotalForYear(currentYear, excluding: excludedCategoryId),
-                        projected: store.filteredProjectedYearTotal(for: currentYear, excluding: excludedCategoryId),
+                        total: store.filteredTotalForYear(currentYear, excluding: excludedCategoryIds),
+                        projected: store.filteredProjectedYearTotal(for: currentYear, excluding: excludedCategoryIds),
                         isCurrentYear: true,
                         maxTotal: maxYearTotal
                     )
@@ -197,7 +211,7 @@ struct AnalyticsView: View {
                     ForEach(previousYears, id: \.self) { year in
                         YearComparisonRow(
                             year: year,
-                            total: store.filteredTotalForYear(year, excluding: excludedCategoryId),
+                            total: store.filteredTotalForYear(year, excluding: excludedCategoryIds),
                             projected: nil,
                             isCurrentYear: false,
                             maxTotal: maxYearTotal
@@ -214,9 +228,9 @@ struct AnalyticsView: View {
     private var maxYearTotal: Decimal {
         let allTotals = store.availableYears.map { year -> Decimal in
             if year == currentYear {
-                return store.filteredProjectedYearTotal(for: year, excluding: excludedCategoryId)
+                return store.filteredProjectedYearTotal(for: year, excluding: excludedCategoryIds)
             }
-            return store.filteredTotalForYear(year, excluding: excludedCategoryId)
+            return store.filteredTotalForYear(year, excluding: excludedCategoryIds)
         }
         return allTotals.max() ?? 1
     }
@@ -226,9 +240,9 @@ struct AnalyticsView: View {
             Text("Monthly Comparison")
                 .font(.headline)
             
-            let currentYearMonthly = store.filteredMonthlyTotals(for: currentYear, excluding: excludedCategoryId)
+            let currentYearMonthly = store.filteredMonthlyTotals(for: currentYear, excluding: excludedCategoryIds)
             let comparisonYear = previousYears.first
-            let comparisonMonthly = comparisonYear.map { store.filteredMonthlyTotals(for: $0, excluding: excludedCategoryId) }
+            let comparisonMonthly = comparisonYear.map { store.filteredMonthlyTotals(for: $0, excluding: excludedCategoryIds) }
             
             LazyVGrid(columns: [
                 GridItem(.flexible()),

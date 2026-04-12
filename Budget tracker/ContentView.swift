@@ -11,12 +11,14 @@ enum AppTab: String, CaseIterable {
     case budget = "Budget"
     case analytics = "Analytics"
     case visualizations = "Visualizations"
+    case investing = "Investing"
     
     var icon: String {
         switch self {
         case .budget: return "dollarsign.circle"
         case .analytics: return "chart.line.uptrend.xyaxis"
         case .visualizations: return "chart.pie"
+        case .investing: return "chart.line.uptrend.xyaxis.circle"
         }
     }
 }
@@ -119,6 +121,8 @@ struct ContentView: View {
             AnalyticsView(store: store)
         case .visualizations:
             VisualizationView(store: store)
+        case .investing:
+            InvestingView(store: store)
         }
     }
 }
@@ -127,6 +131,18 @@ struct BudgetView: View {
     var store: BudgetStore
     @Binding var expenseToEdit: Expense?
     @State private var selectedYear: Int
+    @State private var expandedMonths: Set<Int> = []
+    @State private var searchText = ""
+    @State private var isSearching = false
+    @State private var currentMatchIndex = 0
+    @State private var activeMatchId: UUID?
+    @State private var expenseDisplayMode: ExpenseDisplayMode = .chronological
+    @FocusState private var isSearchFieldFocused: Bool
+    
+    enum ExpenseDisplayMode: String, CaseIterable {
+        case chronological = "Chronological"
+        case byCategory = "By Category"
+    }
     
     init(store: BudgetStore, expenseToEdit: Binding<Expense?>) {
         self.store = store
@@ -135,32 +151,155 @@ struct BudgetView: View {
         _selectedYear = State(initialValue: currentYear)
     }
     
+    private func matchesSearch(_ expense: Expense, query: String) -> Bool {
+        let amountStr = formatCurrency(expense.amount).lowercased()
+        let rawAmount = "\(expense.amount)"
+        if amountStr.contains(query) || rawAmount.contains(query) { return true }
+        if expense.note.lowercased().contains(query) { return true }
+        return false
+    }
+    
+    private var searchMatches: [Expense] {
+        guard !searchText.isEmpty else { return [] }
+        let query = searchText.lowercased()
+        var results: [Expense] = []
+        for month in (1...12) where expandedMonths.contains(month) {
+            let expenses = store.expensesForMonth(month, year: selectedYear)
+                .sorted { $0.dateCreated > $1.dateCreated }
+            results.append(contentsOf: expenses.filter { matchesSearch($0, query: query) })
+        }
+        return results
+    }
+    
+    private func navigateMatch(forward: Bool) {
+        let matches = searchMatches
+        guard !matches.isEmpty else { return }
+        if forward {
+            currentMatchIndex = (currentMatchIndex + 1) % matches.count
+        } else {
+            currentMatchIndex = (currentMatchIndex - 1 + matches.count) % matches.count
+        }
+        activeMatchId = matches[currentMatchIndex].id
+    }
+    
     var body: some View {
         HSplitView {
             yearSidebar
             
-            ScrollView {
-                LazyVStack(spacing: 20) {
-                    yearHeader
-                    
-                    ForEach(1...12, id: \.self) { month in
-                        MonthCard(
-                            store: store,
-                            month: month,
-                            year: selectedYear,
-                            onEditExpense: { expense in
-                                expenseToEdit = expense
-                            },
-                            onDeleteExpense: { expense in
-                                store.deleteExpense(expense)
+            ZStack(alignment: .topTrailing) {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 20) {
+                            yearHeader
+                            
+                            ForEach(1...12, id: \.self) { month in
+                                MonthCard(
+                                    store: store,
+                                    month: month,
+                                    year: selectedYear,
+                                    isExpanded: expandedMonths.contains(month),
+                                    searchText: isSearching ? searchText : "",
+                                    activeMatchId: isSearching ? activeMatchId : nil,
+                                    displayMode: expenseDisplayMode,
+                                    onToggleExpanded: {
+                                        if expandedMonths.contains(month) {
+                                            expandedMonths.remove(month)
+                                        } else {
+                                            expandedMonths.insert(month)
+                                        }
+                                    },
+                                    onEditExpense: { expense in
+                                        expenseToEdit = expense
+                                    },
+                                    onDeleteExpense: { expense in
+                                        store.deleteExpense(expense)
+                                    }
+                                )
                             }
-                        )
+                        }
+                        .padding()
+                    }
+                    .frame(minWidth: 500)
+                    .onChange(of: activeMatchId) { _, newId in
+                        if let id = newId {
+                            withAnimation {
+                                proxy.scrollTo(id, anchor: .center)
+                            }
+                        }
                     }
                 }
-                .padding()
+                
+                if isSearching {
+                    searchBar
+                        .padding([.top, .trailing], 8)
+                }
             }
-            .frame(minWidth: 500)
         }
+        .onKeyPress(keys: [.init("f")], phases: .down) { keyPress in
+            if keyPress.modifiers.contains(.command) {
+                isSearching = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    isSearchFieldFocused = true
+                }
+                return .handled
+            }
+            return .ignored
+        }
+    }
+    
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            
+            TextField("Search...", text: $searchText)
+                .textFieldStyle(.plain)
+                .focused($isSearchFieldFocused)
+                .frame(width: 140)
+                .onSubmit { navigateMatch(forward: true) }
+                .onChange(of: searchText) { _, _ in
+                    currentMatchIndex = 0
+                    let matches = searchMatches
+                    activeMatchId = matches.first?.id
+                }
+            
+            if !searchText.isEmpty {
+                let matches = searchMatches
+                Text(matches.isEmpty ? "No matches" : "\(currentMatchIndex + 1)/\(matches.count)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                
+                Button { navigateMatch(forward: false) } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .disabled(matches.isEmpty)
+                
+                Button { navigateMatch(forward: true) } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .disabled(matches.isEmpty)
+            }
+            
+            Button {
+                searchText = ""
+                activeMatchId = nil
+                isSearching = false
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .shadow(color: .black.opacity(0.15), radius: 4, x: 0, y: 2)
     }
     
     private var yearSidebar: some View {
@@ -190,6 +329,15 @@ struct BudgetView: View {
             Text("Total: \(formatCurrency(store.totalForYear(selectedYear)))")
                 .font(.title2)
                 .foregroundStyle(.secondary)
+            
+            Picker("Display", selection: $expenseDisplayMode) {
+                ForEach(ExpenseDisplayMode.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 250)
         }
         .padding()
     }
@@ -206,10 +354,15 @@ struct MonthCard: View {
     let store: BudgetStore
     let month: Int
     let year: Int
+    let isExpanded: Bool
+    let searchText: String
+    var activeMatchId: UUID? = nil
+    var displayMode: BudgetView.ExpenseDisplayMode = .chronological
+    let onToggleExpanded: () -> Void
     let onEditExpense: (Expense) -> Void
     let onDeleteExpense: (Expense) -> Void
     
-    @State private var isExpanded = false
+    @State private var expandedCategories: Set<UUID> = []
     
     private var expenses: [Expense] {
         store.expensesForMonth(month, year: year)
@@ -227,22 +380,42 @@ struct MonthCard: View {
         store.totalByCategory(for: month, year: year)
     }
     
+    private var allComplete: Bool {
+        store.allInstitutionsCompleted(month: month, year: year)
+    }
+    
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            monthHeader
-            
-            if !expenses.isEmpty {
-                Divider()
-                categoryBreakdown
+        HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                monthHeader
                 
-                if isExpanded {
-                    Divider()
-                    expenseList
+                if !expenses.isEmpty {
+                    if isExpanded && displayMode == .byCategory {
+                        Divider()
+                        expenseListByCategory
+                    } else {
+                        Divider()
+                        categoryBreakdown
+                        
+                        if isExpanded {
+                            Divider()
+                            expenseList
+                        }
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            
+            Divider()
+            InstitutionChecklistView(store: store, month: month, year: year)
+                .frame(width: allComplete ? nil : 200)
         }
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(allComplete ? Color.green.opacity(0.45) : .clear, lineWidth: 1.5)
+        )
         .shadow(color: .black.opacity(0.1), radius: 2, x: 0, y: 1)
     }
     
@@ -250,7 +423,7 @@ struct MonthCard: View {
         Button {
             if !expenses.isEmpty {
                 withAnimation(.easeInOut(duration: 0.2)) {
-                    isExpanded.toggle()
+                    onToggleExpanded()
                 }
             }
         } label: {
@@ -310,13 +483,90 @@ struct MonthCard: View {
                 ExpenseRow(
                     expense: expense,
                     categoryName: store.category(for: expense.categoryId)?.name ?? "Unknown",
+                    searchText: searchText,
+                    isActiveMatch: activeMatchId == expense.id,
                     onEdit: { onEditExpense(expense) },
                     onDelete: { onDeleteExpense(expense) }
                 )
+                .id(expense.id)
                 
                 if expense.id != expenses.last?.id {
                     Divider()
                         .padding(.leading)
+                }
+            }
+        }
+    }
+    
+    private var expenseListByCategory: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(categoryTotals, id: \.0.id) { category, amount in
+                let categoryExpenses = expenses
+                    .filter { $0.categoryId == category.id }
+                    .sorted { $0.dateCreated > $1.dateCreated }
+                let isCatExpanded = expandedCategories.contains(category.id)
+                
+                VStack(alignment: .leading, spacing: 0) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            if isCatExpanded {
+                                expandedCategories.remove(category.id)
+                            } else {
+                                expandedCategories.insert(category.id)
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Circle()
+                                .fill(colorForCategory(category))
+                                .frame(width: 8, height: 8)
+                            
+                            Text(category.name)
+                                .font(.subheadline.weight(.medium))
+                            
+                            Text("\(categoryExpenses.count)")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                            
+                            Spacer()
+                            
+                            Text(formatCurrency(amount))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            
+                            Image(systemName: isCatExpanded ? "chevron.up" : "chevron.down")
+                                .foregroundStyle(.secondary)
+                                .font(.caption2)
+                        }
+                        .padding(.horizontal)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    
+                    if isCatExpanded {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(categoryExpenses) { expense in
+                                Divider()
+                                    .padding(.leading, 24)
+                                
+                                ExpenseRow(
+                                    expense: expense,
+                                    categoryName: category.name,
+                                    searchText: searchText,
+                                    isActiveMatch: activeMatchId == expense.id,
+                                    onEdit: { onEditExpense(expense) },
+                                    onDelete: { onDeleteExpense(expense) }
+                                )
+                                .id(expense.id)
+                                .padding(.leading, 8)
+                            }
+                        }
+                    }
+                }
+                
+                if category.id != categoryTotals.last?.0.id {
+                    Divider()
                 }
             }
         }
@@ -339,6 +589,8 @@ struct MonthCard: View {
 struct ExpenseRow: View {
     let expense: Expense
     let categoryName: String
+    var searchText: String = ""
+    var isActiveMatch: Bool = false
     let onEdit: () -> Void
     let onDelete: () -> Void
     
@@ -346,9 +598,18 @@ struct ExpenseRow: View {
     
     private var formattedDate: String {
         let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
+        formatter.dateFormat = "MMM d"
         return formatter.string(from: expense.dateCreated)
+    }
+    
+    private var isSearchMatch: Bool {
+        guard !searchText.isEmpty else { return false }
+        let query = searchText.lowercased()
+        let amountStr = formatCurrency(expense.amount).lowercased()
+        let rawAmount = "\(expense.amount)"
+        if amountStr.contains(query) || rawAmount.contains(query) { return true }
+        if expense.note.lowercased().contains(query) { return true }
+        return false
     }
     
     var body: some View {
@@ -364,7 +625,7 @@ struct ExpenseRow: View {
                         .lineLimit(1)
                 }
                 
-                Text("Added \(formattedDate)")
+                Text(formattedDate)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -375,27 +636,26 @@ struct ExpenseRow: View {
                 .font(.subheadline.weight(.medium))
             
             if isHovering {
-                HStack(spacing: 8) {
-                    Button {
-                        onEdit()
-                    } label: {
-                        Image(systemName: "pencil")
-                    }
-                    .buttonStyle(.borderless)
-                    
-                    Button {
-                        onDelete()
-                    } label: {
-                        Image(systemName: "trash")
-                            .foregroundStyle(.red)
-                    }
-                    .buttonStyle(.borderless)
+                Button {
+                    onDelete()
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundStyle(.red)
                 }
+                .buttonStyle(.borderless)
                 .transition(.opacity)
             }
         }
         .padding()
-        .background(isHovering ? Color(nsColor: .controlBackgroundColor).opacity(0.5) : .clear)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onEdit()
+        }
+        .background(
+            isActiveMatch ? Color.yellow.opacity(0.35) :
+            (isSearchMatch ? Color.yellow.opacity(0.15) :
+            (isHovering ? Color(nsColor: .controlBackgroundColor).opacity(0.5) : .clear))
+        )
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.15)) {
                 isHovering = hovering
@@ -408,6 +668,165 @@ struct ExpenseRow: View {
         formatter.numberStyle = .currency
         formatter.currencyCode = "USD"
         return formatter.string(from: amount as NSDecimalNumber) ?? "$0.00"
+    }
+}
+
+struct InstitutionChecklistView: View {
+    var store: BudgetStore
+    let month: Int
+    let year: Int
+    
+    @State private var newInstitutionName = ""
+    @State private var isAddingNew = false
+    @State private var hoveredInstitutionId: UUID?
+    @FocusState private var isNameFieldFocused: Bool
+    
+    private var allComplete: Bool {
+        store.allInstitutionsCompleted(month: month, year: year)
+    }
+    
+    private var sortedInstitutions: [TrackingInstitution] {
+        store.institutionsForMonth(month, year: year)
+    }
+    
+    var body: some View {
+        if allComplete {
+            minimizedView
+        } else {
+            expandedView
+        }
+    }
+    
+    private var minimizedView: some View {
+        VStack(spacing: 4) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+                .font(.title3)
+            Text("\(sortedInstitutions.count)/\(sortedInstitutions.count)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+    
+    private var expandedView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Tracking")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                
+                Spacer()
+                
+                if !sortedInstitutions.isEmpty {
+                    let completed = store.completedInstitutionCount(month: month, year: year)
+                    Text("\(completed)/\(sortedInstitutions.count)")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            
+            ForEach(sortedInstitutions) { institution in
+                let isCompleted = store.isInstitutionCompleted(institution.id, month: month, year: year)
+                
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            store.toggleInstitutionCompletion(institution.id, month: month, year: year)
+                        }
+                    } label: {
+                        Image(systemName: isCompleted ? "checkmark.square.fill" : "square")
+                            .foregroundStyle(isCompleted ? .green : .secondary)
+                            .font(.body)
+                    }
+                    .buttonStyle(.plain)
+                    
+                    Text(institution.name)
+                        .font(.caption)
+                        .strikethrough(isCompleted)
+                        .foregroundStyle(isCompleted ? .secondary : .primary)
+                    
+                    Spacer()
+                    
+                    if hoveredInstitutionId == institution.id {
+                        Button {
+                            store.deleteTrackingInstitution(institution, fromMonth: month, year: year)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.opacity)
+                    }
+                }
+                .padding(.vertical, 1)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    withAnimation(.easeInOut(duration: 0.1)) {
+                        hoveredInstitutionId = hovering ? institution.id : nil
+                    }
+                }
+            }
+            
+            Divider()
+            
+            if isAddingNew {
+                HStack(spacing: 4) {
+                    TextField("Name", text: $newInstitutionName)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                        .focused($isNameFieldFocused)
+                        .onSubmit {
+                            addInstitution()
+                        }
+                    
+                    Button {
+                        addInstitution()
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .foregroundStyle(.green)
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(newInstitutionName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    
+                    Button {
+                        isAddingNew = false
+                        newInstitutionName = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                Button {
+                    isAddingNew = true
+                    isNameFieldFocused = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.caption2)
+                        Text("Add account")
+                            .font(.caption)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+    }
+    
+    private func addInstitution() {
+        let trimmed = newInstitutionName.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        store.addTrackingInstitution(name: trimmed, month: month, year: year)
+        newInstitutionName = ""
+        isAddingNew = false
     }
 }
 

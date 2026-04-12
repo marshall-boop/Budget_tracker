@@ -13,11 +13,21 @@ struct VisualizationView: View {
     
     @State private var selectedYear: Int
     @State private var chartType: ChartType = .monthlySpending
-    @State private var selectedCategoryId: UUID?
+    @State private var selectedCategoryIds: Set<UUID> = []
+    @State private var showCategoryDropdown = false
     @State private var excludeInvestments: Bool = false
+    @State private var excludeHousing: Bool = false
+    @State private var categoryTrendByMonth: Bool = false
     
-    private var excludedCategoryId: UUID? {
-        excludeInvestments ? store.investmentsCategoryId : nil
+    private var excludedCategoryIds: [UUID] {
+        var ids: [UUID] = []
+        if excludeInvestments, let investmentsId = store.investmentsCategoryId {
+            ids.append(investmentsId)
+        }
+        if excludeHousing, let housingId = store.housingCategoryId {
+            ids.append(housingId)
+        }
+        return ids
     }
     
     init(store: BudgetStore) {
@@ -73,6 +83,12 @@ struct VisualizationView: View {
             .toggleStyle(.checkbox)
             .help("Remove the Investments category from all charts")
             
+            Toggle(isOn: $excludeHousing) {
+                Label("Exclude Housing Costs", systemImage: "house")
+            }
+            .toggleStyle(.checkbox)
+            .help("Remove the Rent and Recurring Home Expenses category from all charts")
+            
             if chartType != .yearComparison {
                 Picker("Year", selection: $selectedYear) {
                     ForEach(store.availableYears, id: \.self) { year in
@@ -105,30 +121,43 @@ struct VisualizationView: View {
             Text("Monthly Spending - \(String(selectedYear))")
                 .font(.headline)
             
-            let data = monthlyDataWithInvestments(for: selectedYear)
+            let data = monthlyDataWithHighlights(for: selectedYear)
+            let hasHighlights = !excludeInvestments || !excludeHousing
             
             if data.allSatisfy({ $0.amount == 0 }) {
                 emptyChartPlaceholder
             } else {
                 Chart(data) { item in
-                    if !excludeInvestments && item.investmentAmount > 0 {
+                    let isPastOrCurrent = item.month <= store.currentMonth && selectedYear == store.currentYear
+                    
+                    if hasHighlights && (item.investmentAmount > 0 || item.housingAmount > 0) {
                         BarMark(
                             x: .value("Month", item.monthName),
-                            y: .value("Non-Investment", item.nonInvestmentDouble)
+                            y: .value("Other", item.otherDouble)
                         )
-                        .foregroundStyle(item.month <= store.currentMonth && selectedYear == store.currentYear ? Color.blue : Color.blue.opacity(0.3))
+                        .foregroundStyle(isPastOrCurrent ? Color.blue : Color.blue.opacity(0.3))
                         
-                        BarMark(
-                            x: .value("Month", item.monthName),
-                            y: .value("Investment", item.investmentDouble)
-                        )
-                        .foregroundStyle(item.month <= store.currentMonth && selectedYear == store.currentYear ? Color.green : Color.green.opacity(0.3))
+                        if !excludeHousing && item.housingAmount > 0 {
+                            BarMark(
+                                x: .value("Month", item.monthName),
+                                y: .value("Housing", item.housingDouble)
+                            )
+                            .foregroundStyle(isPastOrCurrent ? Color.orange : Color.orange.opacity(0.3))
+                        }
+                        
+                        if !excludeInvestments && item.investmentAmount > 0 {
+                            BarMark(
+                                x: .value("Month", item.monthName),
+                                y: .value("Investment", item.investmentDouble)
+                            )
+                            .foregroundStyle(isPastOrCurrent ? Color.green : Color.green.opacity(0.3))
+                        }
                     } else {
                         BarMark(
                             x: .value("Month", item.monthName),
                             y: .value("Amount", item.amountDouble)
                         )
-                        .foregroundStyle(item.month <= store.currentMonth && selectedYear == store.currentYear ? Color.blue : Color.blue.opacity(0.3))
+                        .foregroundStyle(isPastOrCurrent ? Color.blue : Color.blue.opacity(0.3))
                         .cornerRadius(4)
                     }
                 }
@@ -158,9 +187,20 @@ struct VisualizationView: View {
                 Circle()
                     .fill(Color.blue)
                     .frame(width: 8, height: 8)
-                Text(excludeInvestments ? "Spending" : "Other Spending")
+                Text(excludeInvestments && excludeHousing ? "Spending" : "Other Spending")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            
+            if !excludeHousing {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 8, height: 8)
+                    Text("Housing Costs")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             
             if !excludeInvestments {
@@ -249,101 +289,293 @@ struct VisualizationView: View {
     private var categoryTrendChart: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("Category Trend Over Years")
+                Text("Category Trend")
                     .font(.headline)
                 
                 Spacer()
                 
-                Picker("Category", selection: $selectedCategoryId) {
-                    Text("Select a category")
-                        .tag(nil as UUID?)
-                    ForEach(store.categories) { category in
-                        Text(category.name)
-                            .tag(category.id as UUID?)
-                    }
-                }
-                .frame(minWidth: 150)
-                .fixedSize()
+                categoryMultiSelectDropdown
+                
+                Toggle("By Year", isOn: Binding(
+                    get: { !categoryTrendByMonth },
+                    set: { if $0 { categoryTrendByMonth = false } }
+                ))
+                .toggleStyle(.checkbox)
+                
+                Toggle("By Month", isOn: Binding(
+                    get: { categoryTrendByMonth },
+                    set: { if $0 { categoryTrendByMonth = true } }
+                ))
+                .toggleStyle(.checkbox)
             }
             
-            if let categoryId = selectedCategoryId, let category = store.category(for: categoryId) {
-                let trendData = categoryTrendData(for: categoryId)
-                
-                if trendData.isEmpty || trendData.allSatisfy({ $0.total == 0 }) {
-                    VStack(spacing: 12) {
-                        Image(systemName: "chart.line.uptrend.xyaxis")
-                            .font(.system(size: 48))
-                            .foregroundStyle(.tertiary)
-                        
-                        Text("No data for \(category.name)")
-                            .font(.headline)
-                            .foregroundStyle(.secondary)
-                        
-                        Text("Add expenses in this category to see trends")
-                            .font(.subheadline)
-                            .foregroundStyle(.tertiary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 250)
-                } else {
-                    Chart(trendData) { item in
-                        LineMark(
-                            x: .value("Year", String(item.year)),
-                            y: .value("Amount", item.totalDouble)
-                        )
-                        .foregroundStyle(Color.blue)
-                        .symbol(Circle())
-                        .symbolSize(100)
-                        .interpolationMethod(.linear)
-                        
-                        AreaMark(
-                            x: .value("Year", String(item.year)),
-                            y: .value("Amount", item.totalDouble)
-                        )
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [Color.blue.opacity(0.3), Color.blue.opacity(0.05)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .interpolationMethod(.linear)
-                    }
-                    .chartYAxis {
-                        AxisMarks(position: .leading) { value in
-                            AxisGridLine()
-                            AxisValueLabel {
-                                if let amount = value.as(Double.self) {
-                                    Text(formatCurrencyShort(amount))
-                                }
-                            }
-                        }
-                    }
-                    .frame(height: 250)
-                    
-                    categoryTrendSummary(for: categoryId, category: category, trendData: trendData)
-                }
-            } else {
+            if selectedCategoryIds.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "chart.line.uptrend.xyaxis")
                         .font(.system(size: 48))
                         .foregroundStyle(.tertiary)
                     
-                    Text("Select a category")
+                    Text("Select categories")
                         .font(.headline)
                         .foregroundStyle(.secondary)
                     
-                    Text("Choose a category above to see spending trends across years")
+                    Text("Choose one or more categories above to see spending trends")
                         .font(.subheadline)
                         .foregroundStyle(.tertiary)
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 250)
+            } else if categoryTrendByMonth {
+                categoryTrendMonthlyChart
+            } else {
+                categoryTrendYearlyChart
             }
         }
         .padding()
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+    
+    @ViewBuilder
+    private var categoryTrendYearlyChart: some View {
+        let trendData = multiCategoryTrendData(for: selectedCategoryIds)
+        
+        if trendData.isEmpty || trendData.allSatisfy({ $0.total == 0 }) {
+            VStack(spacing: 12) {
+                Image(systemName: "chart.line.uptrend.xyaxis")
+                    .font(.system(size: 48))
+                    .foregroundStyle(.tertiary)
+                
+                Text("No data for selected categories")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                
+                Text("Add expenses in these categories to see trends")
+                    .font(.subheadline)
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 250)
+        } else if selectedCategoryIds.count == 1,
+                  let categoryId = selectedCategoryIds.first,
+                  let category = store.category(for: categoryId) {
+            Chart(trendData) { item in
+                LineMark(
+                    x: .value("Year", String(item.year)),
+                    y: .value("Amount", item.totalDouble)
+                )
+                .foregroundStyle(Color.blue)
+                .symbol(Circle())
+                .symbolSize(100)
+                .interpolationMethod(.linear)
+                
+                AreaMark(
+                    x: .value("Year", String(item.year)),
+                    y: .value("Amount", item.totalDouble)
+                )
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [Color.blue.opacity(0.3), Color.blue.opacity(0.05)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .interpolationMethod(.linear)
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let amount = value.as(Double.self) {
+                            Text(formatCurrencyShort(amount))
+                        }
+                    }
+                }
+            }
+            .frame(height: 250)
+            
+            categoryTrendSummary(for: categoryId, category: category, trendData: categoryTrendData(for: categoryId))
+        } else {
+            Chart(trendData) { item in
+                LineMark(
+                    x: .value("Year", String(item.year)),
+                    y: .value("Amount", item.totalDouble)
+                )
+                .foregroundStyle(by: .value("Category", item.categoryName))
+                .symbol(by: .value("Category", item.categoryName))
+                .symbolSize(80)
+                .interpolationMethod(.linear)
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let amount = value.as(Double.self) {
+                            Text(formatCurrencyShort(amount))
+                        }
+                    }
+                }
+            }
+            .frame(height: 250)
+        }
+    }
+    
+    @ViewBuilder
+    private var categoryTrendMonthlyChart: some View {
+        let trendData = multiCategoryMonthlyTrendData(for: selectedCategoryIds, year: selectedYear)
+        
+        if trendData.isEmpty || trendData.allSatisfy({ $0.total == 0 }) {
+            VStack(spacing: 12) {
+                Image(systemName: "chart.line.uptrend.xyaxis")
+                    .font(.system(size: 48))
+                    .foregroundStyle(.tertiary)
+                
+                Text("No data for selected categories in \(String(selectedYear))")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                
+                Text("Add expenses in these categories to see monthly trends")
+                    .font(.subheadline)
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 250)
+        } else if selectedCategoryIds.count == 1 {
+            Chart(trendData) { item in
+                LineMark(
+                    x: .value("Month", item.monthName),
+                    y: .value("Amount", item.totalDouble)
+                )
+                .foregroundStyle(Color.blue)
+                .symbol(Circle())
+                .symbolSize(100)
+                .interpolationMethod(.linear)
+                
+                AreaMark(
+                    x: .value("Month", item.monthName),
+                    y: .value("Amount", item.totalDouble)
+                )
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [Color.blue.opacity(0.3), Color.blue.opacity(0.05)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .interpolationMethod(.linear)
+            }
+            .chartXAxis {
+                AxisMarks(values: .automatic) { _ in
+                    AxisGridLine()
+                    AxisValueLabel()
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let amount = value.as(Double.self) {
+                            Text(formatCurrencyShort(amount))
+                        }
+                    }
+                }
+            }
+            .frame(height: 250)
+        } else {
+            Chart(trendData) { item in
+                LineMark(
+                    x: .value("Month", item.monthName),
+                    y: .value("Amount", item.totalDouble)
+                )
+                .foregroundStyle(by: .value("Category", item.categoryName))
+                .symbol(by: .value("Category", item.categoryName))
+                .symbolSize(80)
+                .interpolationMethod(.linear)
+            }
+            .chartXAxis {
+                AxisMarks(values: .automatic) { _ in
+                    AxisGridLine()
+                    AxisValueLabel()
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let amount = value.as(Double.self) {
+                            Text(formatCurrencyShort(amount))
+                        }
+                    }
+                }
+            }
+            .frame(height: 250)
+        }
+    }
+    
+    private var categoryMultiSelectDropdown: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            Button {
+                showCategoryDropdown.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    if selectedCategoryIds.isEmpty {
+                        Text("Select categories...")
+                            .foregroundStyle(.secondary)
+                    } else if selectedCategoryIds.count == 1,
+                              let id = selectedCategoryIds.first,
+                              let cat = store.category(for: id) {
+                        Text(cat.name)
+                    } else {
+                        Text("\(selectedCategoryIds.count) categories")
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showCategoryDropdown, arrowEdge: .bottom) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(store.categories) { category in
+                            Button {
+                                if selectedCategoryIds.contains(category.id) {
+                                    selectedCategoryIds.remove(category.id)
+                                } else {
+                                    selectedCategoryIds.insert(category.id)
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: selectedCategoryIds.contains(category.id) ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(selectedCategoryIds.contains(category.id) ? .blue : .secondary)
+                                        .font(.body)
+                                    
+                                    Text(category.name)
+                                        .foregroundStyle(.primary)
+                                    
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .frame(width: 220)
+                .frame(maxHeight: 300)
+            }
+        }
     }
     
     private func categoryTrendSummary(for categoryId: UUID, category: Category, trendData: [CategoryYearDataPoint]) -> some View {
@@ -390,6 +622,17 @@ struct VisualizationView: View {
                     .frame(height: 30)
             }
             
+            VStack(spacing: 4) {
+                Text("Total Spend")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(formatCurrency(trendData.reduce(Decimal.zero) { $0 + $1.total }))
+                    .font(.subheadline.weight(.semibold))
+            }
+            
+            Divider()
+                .frame(height: 30)
+            
             if let maxYear = maxYear, maxYear.total > 0 {
                 VStack(spacing: 4) {
                     Text("Highest Year")
@@ -423,26 +666,39 @@ struct VisualizationView: View {
             Text("Year-over-Year Comparison")
                 .font(.headline)
             
-            let data = yearComparisonDataWithInvestments()
+            let data = yearComparisonDataWithHighlights()
+            let hasHighlights = !excludeInvestments || !excludeHousing
             
             if data.isEmpty {
                 emptyChartPlaceholder
             } else {
                 Chart(data) { item in
-                    if !excludeInvestments && item.investmentAmount > 0 {
+                    let isCurrentYear = item.year == store.currentYear
+                    
+                    if hasHighlights && (item.investmentAmount > 0 || item.housingAmount > 0) {
                         BarMark(
                             x: .value("Year", String(item.year)),
-                            y: .value("Non-Investment", item.nonInvestmentDouble)
+                            y: .value("Other", item.otherDouble)
                         )
-                        .foregroundStyle(item.year == store.currentYear ? Color.purple : Color.blue)
+                        .foregroundStyle(isCurrentYear ? Color.purple : Color.blue)
                         
-                        BarMark(
-                            x: .value("Year", String(item.year)),
-                            y: .value("Investment", item.investmentDouble)
-                        )
-                        .foregroundStyle(Color.green)
+                        if !excludeHousing && item.housingAmount > 0 {
+                            BarMark(
+                                x: .value("Year", String(item.year)),
+                                y: .value("Housing", item.housingDouble)
+                            )
+                            .foregroundStyle(Color.orange)
+                        }
                         
-                        if item.year == store.currentYear && item.projectedDouble > item.amountDouble {
+                        if !excludeInvestments && item.investmentAmount > 0 {
+                            BarMark(
+                                x: .value("Year", String(item.year)),
+                                y: .value("Investment", item.investmentDouble)
+                            )
+                            .foregroundStyle(Color.green)
+                        }
+                        
+                        if isCurrentYear && item.projectedDouble > item.amountDouble {
                             BarMark(
                                 x: .value("Year", String(item.year)),
                                 y: .value("Projected", item.projectedDouble - item.amountDouble)
@@ -454,10 +710,10 @@ struct VisualizationView: View {
                             x: .value("Year", String(item.year)),
                             y: .value("Amount", item.amountDouble)
                         )
-                        .foregroundStyle(item.year == store.currentYear ? Color.purple : Color.blue)
+                        .foregroundStyle(isCurrentYear ? Color.purple : Color.blue)
                         .cornerRadius(4)
                         
-                        if item.year == store.currentYear && item.projectedDouble > item.amountDouble {
+                        if isCurrentYear && item.projectedDouble > item.amountDouble {
                             BarMark(
                                 x: .value("Year", String(item.year)),
                                 y: .value("Projected", item.projectedDouble - item.amountDouble)
@@ -493,9 +749,20 @@ struct VisualizationView: View {
                 Circle()
                     .fill(Color.blue)
                     .frame(width: 8, height: 8)
-                Text(excludeInvestments ? "Total spending" : "Other spending")
+                Text(excludeInvestments && excludeHousing ? "Total spending" : "Other spending")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            
+            if !excludeHousing {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 8, height: 8)
+                    Text("Housing Costs")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             
             if !excludeInvestments {
@@ -547,49 +814,60 @@ struct VisualizationView: View {
         .frame(height: 250)
     }
     
-    private func monthlyData(for year: Int) -> [MonthlyDataPoint] {
-        (1...12).map { month in
-            let amount = store.filteredTotalForMonth(month, year: year, excluding: excludedCategoryId)
-            return MonthlyDataPoint(
-                month: month,
-                monthName: Calendar.current.shortMonthSymbols[month - 1],
-                amount: amount,
-                investmentAmount: 0
-            )
-        }
-    }
-    
-    private func monthlyDataWithInvestments(for year: Int) -> [MonthlyDataPoint] {
+    private func monthlyDataWithHighlights(for year: Int) -> [MonthlyDataPoint] {
         let investmentId = store.investmentsCategoryId
+        let housingId = store.housingCategoryId
         
         return (1...12).map { month in
-            let totalAmount = store.totalForMonth(month, year: year)
-            var investmentAmount: Decimal = 0
+            let expenses = store.expensesForMonth(month, year: year)
+            let totalAmount = expenses.reduce(Decimal.zero) { $0 + $1.amount }
             
+            var investmentAmount: Decimal = 0
             if let investmentId = investmentId {
-                investmentAmount = store.expensesForMonth(month, year: year)
+                investmentAmount = expenses
                     .filter { $0.categoryId == investmentId }
                     .reduce(Decimal.zero) { $0 + $1.amount }
             }
             
-            let displayAmount = excludeInvestments ? (totalAmount - investmentAmount) : totalAmount
-            let displayInvestment = excludeInvestments ? Decimal.zero : investmentAmount
+            var housingAmount: Decimal = 0
+            if let housingId = housingId {
+                housingAmount = expenses
+                    .filter { $0.categoryId == housingId }
+                    .reduce(Decimal.zero) { $0 + $1.amount }
+            }
+            
+            var displayAmount = totalAmount
+            var displayInvestment: Decimal = 0
+            var displayHousing: Decimal = 0
+            
+            if excludeInvestments {
+                displayAmount -= investmentAmount
+            } else {
+                displayInvestment = investmentAmount
+            }
+            
+            if excludeHousing {
+                displayAmount -= housingAmount
+            } else {
+                displayHousing = housingAmount
+            }
             
             return MonthlyDataPoint(
                 month: month,
                 monthName: Calendar.current.shortMonthSymbols[month - 1],
                 amount: displayAmount,
-                investmentAmount: displayInvestment
+                investmentAmount: displayInvestment,
+                housingAmount: displayHousing
             )
         }
     }
     
     private func categoryData(for year: Int) -> [CategoryDataPoint] {
         let totals: [(Category, Decimal)]
-        if excludeInvestments {
-            totals = store.filteredTotalByCategoryForYear(year, excluding: store.investmentsCategoryId)
-        } else {
+        if excludedCategoryIds.isEmpty {
             totals = store.totalByCategoryForYear(year)
+        } else {
+            totals = store.filteredTotalByCategoryForYear(year, excluding: excludedCategoryIds)
         }
         
         let positiveTotals = totals.filter { $0.1 > 0 }
@@ -607,43 +885,99 @@ struct VisualizationView: View {
         }
     }
     
-    private func yearComparisonData() -> [YearDataPoint] {
-        store.availableYears.sorted().map { year in
-            let total = store.filteredTotalForYear(year, excluding: excludedCategoryId)
-            let projected = year == store.currentYear ? store.filteredProjectedYearTotal(for: year, excluding: excludedCategoryId) : total
-            return YearDataPoint(year: year, amount: total, projected: projected, investmentAmount: 0)
-        }
-    }
-    
-    private func yearComparisonDataWithInvestments() -> [YearDataPoint] {
+    private func yearComparisonDataWithHighlights() -> [YearDataPoint] {
         let investmentId = store.investmentsCategoryId
+        let housingId = store.housingCategoryId
         
         return store.availableYears.sorted().map { year in
-            let totalAmount = store.totalForYear(year)
-            var investmentAmount: Decimal = 0
+            let expenses = store.expensesForYear(year)
+            let totalAmount = expenses.reduce(Decimal.zero) { $0 + $1.amount }
             
+            var investmentAmount: Decimal = 0
             if let investmentId = investmentId {
-                investmentAmount = store.expensesForYear(year)
+                investmentAmount = expenses
                     .filter { $0.categoryId == investmentId }
                     .reduce(Decimal.zero) { $0 + $1.amount }
             }
             
-            let displayAmount = excludeInvestments ? (totalAmount - investmentAmount) : totalAmount
-            let displayInvestment = excludeInvestments ? Decimal.zero : investmentAmount
-            let projected = year == store.currentYear ? store.projectedYearTotal(for: year) : totalAmount
+            var housingAmount: Decimal = 0
+            if let housingId = housingId {
+                housingAmount = expenses
+                    .filter { $0.categoryId == housingId }
+                    .reduce(Decimal.zero) { $0 + $1.amount }
+            }
             
-            return YearDataPoint(year: year, amount: displayAmount, projected: projected, investmentAmount: displayInvestment)
+            var displayAmount = totalAmount
+            var displayInvestment: Decimal = 0
+            var displayHousing: Decimal = 0
+            
+            if excludeInvestments {
+                displayAmount -= investmentAmount
+            } else {
+                displayInvestment = investmentAmount
+            }
+            
+            if excludeHousing {
+                displayAmount -= housingAmount
+            } else {
+                displayHousing = housingAmount
+            }
+            
+            let projected = year == store.currentYear ? store.filteredProjectedYearTotal(for: year, excluding: excludedCategoryIds) : displayAmount
+            
+            return YearDataPoint(year: year, amount: displayAmount, projected: projected, investmentAmount: displayInvestment, housingAmount: displayHousing)
         }
     }
     
     private func categoryTrendData(for categoryId: UUID) -> [CategoryYearDataPoint] {
         store.availableYears.sorted().map { year in
-            let yearExpenses = store.filteredExpensesForYear(year, excluding: excludedCategoryId)
+            let yearExpenses = store.filteredExpensesForYear(year, excluding: excludedCategoryIds)
             let categoryTotal = yearExpenses
                 .filter { $0.categoryId == categoryId }
                 .reduce(Decimal.zero) { $0 + $1.amount }
             return CategoryYearDataPoint(year: year, total: categoryTotal)
         }
+    }
+    
+    private func multiCategoryTrendData(for categoryIds: Set<UUID>) -> [MultiCategoryYearDataPoint] {
+        let years = store.availableYears.sorted()
+        var result: [MultiCategoryYearDataPoint] = []
+        
+        for categoryId in categoryIds {
+            guard let category = store.category(for: categoryId) else { continue }
+            for year in years {
+                let yearExpenses = store.filteredExpensesForYear(year, excluding: excludedCategoryIds)
+                let total = yearExpenses
+                    .filter { $0.categoryId == categoryId }
+                    .reduce(Decimal.zero) { $0 + $1.amount }
+                result.append(MultiCategoryYearDataPoint(year: year, total: total, categoryName: category.name))
+            }
+        }
+        
+        return result
+    }
+    
+    private func multiCategoryMonthlyTrendData(for categoryIds: Set<UUID>, year: Int) -> [MultiCategoryMonthDataPoint] {
+        var result: [MultiCategoryMonthDataPoint] = []
+        let monthSymbols = Calendar.current.shortMonthSymbols
+        
+        for categoryId in categoryIds {
+            guard let category = store.category(for: categoryId) else { continue }
+            for month in 1...12 {
+                let monthExpenses = store.filteredExpensesForMonth(month, year: year, excluding: excludedCategoryIds)
+                let total = monthExpenses
+                    .filter { $0.categoryId == categoryId }
+                    .reduce(Decimal.zero) { $0 + $1.amount }
+                result.append(MultiCategoryMonthDataPoint(
+                    month: month,
+                    monthName: monthSymbols[month - 1],
+                    total: total,
+                    categoryName: category.name
+                ))
+            }
+        }
+        
+        return result
     }
     
     private func colorForIndex(_ index: Int) -> Color {
@@ -680,6 +1014,7 @@ struct MonthlyDataPoint: Identifiable {
     let monthName: String
     let amount: Decimal
     let investmentAmount: Decimal
+    let housingAmount: Decimal
     
     var amountDouble: Double {
         NSDecimalNumber(decimal: amount).doubleValue
@@ -689,12 +1024,16 @@ struct MonthlyDataPoint: Identifiable {
         NSDecimalNumber(decimal: investmentAmount).doubleValue
     }
     
-    var nonInvestmentAmount: Decimal {
-        amount - investmentAmount
+    var housingDouble: Double {
+        NSDecimalNumber(decimal: housingAmount).doubleValue
     }
     
-    var nonInvestmentDouble: Double {
-        NSDecimalNumber(decimal: nonInvestmentAmount).doubleValue
+    var otherAmount: Decimal {
+        amount - investmentAmount - housingAmount
+    }
+    
+    var otherDouble: Double {
+        NSDecimalNumber(decimal: otherAmount).doubleValue
     }
 }
 
@@ -715,6 +1054,7 @@ struct YearDataPoint: Identifiable {
     let amount: Decimal
     let projected: Decimal
     let investmentAmount: Decimal
+    let housingAmount: Decimal
     
     var amountDouble: Double {
         NSDecimalNumber(decimal: amount).doubleValue
@@ -728,12 +1068,16 @@ struct YearDataPoint: Identifiable {
         NSDecimalNumber(decimal: investmentAmount).doubleValue
     }
     
-    var nonInvestmentAmount: Decimal {
-        amount - investmentAmount
+    var housingDouble: Double {
+        NSDecimalNumber(decimal: housingAmount).doubleValue
     }
     
-    var nonInvestmentDouble: Double {
-        NSDecimalNumber(decimal: nonInvestmentAmount).doubleValue
+    var otherAmount: Decimal {
+        amount - investmentAmount - housingAmount
+    }
+    
+    var otherDouble: Double {
+        NSDecimalNumber(decimal: otherAmount).doubleValue
     }
 }
 
@@ -741,6 +1085,29 @@ struct CategoryYearDataPoint: Identifiable {
     let id = UUID()
     let year: Int
     let total: Decimal
+    
+    var totalDouble: Double {
+        NSDecimalNumber(decimal: total).doubleValue
+    }
+}
+
+struct MultiCategoryYearDataPoint: Identifiable {
+    let id = UUID()
+    let year: Int
+    let total: Decimal
+    let categoryName: String
+    
+    var totalDouble: Double {
+        NSDecimalNumber(decimal: total).doubleValue
+    }
+}
+
+struct MultiCategoryMonthDataPoint: Identifiable {
+    let id = UUID()
+    let month: Int
+    let monthName: String
+    let total: Decimal
+    let categoryName: String
     
     var totalDouble: Double {
         NSDecimalNumber(decimal: total).doubleValue

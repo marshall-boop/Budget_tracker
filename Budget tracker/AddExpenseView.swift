@@ -10,9 +10,16 @@ import SwiftUI
 struct ExpenseEntry: Identifiable {
     let id = UUID()
     var amountString: String = ""
-    var month: Int
-    var year: Int
+    var date: Date
     var note: String = ""
+    
+    var month: Int {
+        Calendar.current.component(.month, from: date)
+    }
+    
+    var year: Int {
+        Calendar.current.component(.year, from: date)
+    }
     
     var amount: Decimal? {
         Decimal(string: amountString)
@@ -51,22 +58,16 @@ struct AddExpenseView: View {
         self.store = store
         self.expenseToEdit = expenseToEdit
         
-        let calendar = Calendar.current
-        let now = Date()
-        let currentMonth = calendar.component(.month, from: now)
-        let currentYear = calendar.component(.year, from: now)
-        
         if let expense = expenseToEdit {
             let entry = ExpenseEntry(
                 amountString: "\(expense.amount)",
-                month: expense.month,
-                year: expense.year,
+                date: expense.dateCreated,
                 note: expense.note
             )
             _entries = State(initialValue: [entry])
             _selectedCategoryId = State(initialValue: expense.categoryId)
         } else {
-            let entry = ExpenseEntry(month: currentMonth, year: currentYear)
+            let entry = ExpenseEntry(date: Date())
             _entries = State(initialValue: [entry])
         }
     }
@@ -149,7 +150,6 @@ struct AddExpenseView: View {
                 }
             }
             .labelsHidden()
-            .disabled(isEditing)
             
             Button {
                 showingNewCategoryAlert = true
@@ -158,7 +158,6 @@ struct AddExpenseView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.blue)
-            .disabled(isEditing)
         }
     }
     
@@ -225,29 +224,13 @@ struct AddExpenseView: View {
     }
     
     private func dateField(for index: Int) -> some View {
-        HStack {
+        VStack(alignment: .leading, spacing: 4) {
             Text("Date")
                 .foregroundStyle(.secondary)
             
-            Spacer()
-            
-            Picker("Month", selection: $entries[index].month) {
-                ForEach(1...12, id: \.self) { month in
-                    Text(Calendar.current.monthSymbols[month - 1])
-                        .tag(month)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 120)
-            
-            Picker("Year", selection: $entries[index].year) {
-                ForEach(yearRange, id: \.self) { year in
-                    Text(String(year))
-                        .tag(year)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 80)
+            DatePicker("", selection: $entries[index].date, displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .labelsHidden()
         }
     }
     
@@ -283,11 +266,6 @@ struct AddExpenseView: View {
         }
     }
     
-    private var yearRange: [Int] {
-        let currentYear = Calendar.current.component(.year, from: Date())
-        return Array((currentYear - 10)...(currentYear + 1))
-    }
-    
     private func removeEntry(at index: Int) {
         withAnimation {
             _ = entries.remove(at: index)
@@ -295,12 +273,7 @@ struct AddExpenseView: View {
     }
     
     private func addAnotherExpense() {
-        let calendar = Calendar.current
-        let now = Date()
-        let currentMonth = calendar.component(.month, from: now)
-        let currentYear = calendar.component(.year, from: now)
-        
-        let newEntry = ExpenseEntry(month: currentMonth, year: currentYear)
+        let newEntry = ExpenseEntry(date: Date())
         withAnimation {
             entries.append(newEntry)
         }
@@ -310,11 +283,11 @@ struct AddExpenseView: View {
         guard let categoryId = selectedCategoryId else { return }
         
         if let expense = expenseToEdit, let entry = entries.first, let amount = entry.amount {
-            store.updateExpense(expense, amount: amount, categoryId: categoryId, month: entry.month, year: entry.year, note: entry.note)
+            store.updateExpense(expense, amount: amount, categoryId: categoryId, month: entry.month, year: entry.year, note: entry.note, dateCreated: entry.date)
         } else {
             for entry in entries where entry.isValid {
                 if let amount = entry.amount {
-                    store.addExpense(amount: amount, categoryId: categoryId, month: entry.month, year: entry.year, note: entry.note)
+                    store.addExpense(amount: amount, categoryId: categoryId, month: entry.month, year: entry.year, note: entry.note, dateCreated: entry.date)
                 }
             }
         }
