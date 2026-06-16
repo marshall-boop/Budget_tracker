@@ -15,12 +15,16 @@ class BudgetStore {
     var investmentAccounts: [InvestmentAccount] = []
     var trackingInstitutions: [TrackingInstitution] = []
     var monthCompletions: [String: MonthCompletionRecord] = [:]
-    
+    var simulationInputs: SimulationInputs = .defaults
+    var yearlySalaries: [Int: Decimal] = [:]
+
     private let categoriesKey = "budget_categories"
     private let expensesKey = "budget_expenses"
     private let investmentAccountsKey = "budget_investment_accounts"
     private let trackingInstitutionsKey = "budget_tracking_institutions"
     private let monthCompletionsKey = "budget_month_completions"
+    private let simulationInputsKey = "budget_simulation_inputs"
+    private let yearlySalariesKey = "budget_yearly_salaries"
     
     init() {
         loadData()
@@ -528,6 +532,50 @@ class BudgetStore {
         }
     }
 
+    // MARK: - Yearly Salaries
+
+    func setSalary(_ salary: Decimal, for year: Int) {
+        yearlySalaries[year] = salary
+        saveYearlySalaries()
+    }
+
+    func removeSalary(for year: Int) {
+        yearlySalaries.removeValue(forKey: year)
+        saveYearlySalaries()
+    }
+
+    func salary(for year: Int) -> Decimal? {
+        yearlySalaries[year]
+    }
+
+    func monthlySalary(for year: Int) -> Decimal? {
+        guard let annual = yearlySalaries[year] else { return nil }
+        return annual / 12
+    }
+
+    func postTaxSalary(for year: Int) -> Decimal? {
+        guard let gross = yearlySalaries[year] else { return nil }
+        return TaxEstimator.estimatedPostTaxSalary(gross, year: year)
+    }
+
+    func postTaxMonthlySalary(for year: Int) -> Decimal? {
+        guard let annual = postTaxSalary(for: year) else { return nil }
+        return annual / 12
+    }
+
+    private func saveYearlySalaries() {
+        let stringKeyed = Dictionary(uniqueKeysWithValues: yearlySalaries.map { (String($0.key), $0.value) })
+        if let data = try? JSONEncoder().encode(stringKeyed) {
+            UserDefaults.standard.set(data, forKey: yearlySalariesKey)
+        }
+    }
+
+    func saveSimulationInputs() {
+        if let data = try? JSONEncoder().encode(simulationInputs) {
+            UserDefaults.standard.set(data, forKey: simulationInputsKey)
+        }
+    }
+
     private func saveCategories() {
         if let data = try? JSONEncoder().encode(categories) {
             UserDefaults.standard.set(data, forKey: categoriesKey)
@@ -565,20 +613,72 @@ class BudgetStore {
            let decoded = try? JSONDecoder().decode([String: MonthCompletionRecord].self, from: data) {
             monthCompletions = decoded
         }
+
+        if let data = UserDefaults.standard.data(forKey: simulationInputsKey),
+           let decoded = try? JSONDecoder().decode(SimulationInputs.self, from: data) {
+            simulationInputs = decoded
+        }
+
+        if let data = UserDefaults.standard.data(forKey: yearlySalariesKey),
+           let decoded = try? JSONDecoder().decode([String: Decimal].self, from: data) {
+            yearlySalaries = Dictionary(uniqueKeysWithValues: decoded.compactMap { key, value in
+                guard let year = Int(key) else { return nil }
+                return (year, value)
+            })
+        }
     }
     
     func exportToCSV() -> String {
-        var csv = "Type,ID,Name,Amount,CategoryID,CategoryName,Month,Year,Note,DateCreated\n"
+        var csv = "Type,ID,Name,Amount,CategoryID,CategoryName,Month,Year,Note,DateCreated,Extra1,Extra2,Extra3,Extra4,Extra5,Extra6\n"
+        
+        let dateFormatter = ISO8601DateFormatter()
         
         for category in categories {
-            let line = "CATEGORY,\(category.id.uuidString),\"\(escapeCSV(category.name))\",,,,,,,"
+            let line = "CATEGORY,\(category.id.uuidString),\"\(escapeCSV(category.name))\",,,,,,,,,,,,,"
             csv += line + "\n"
         }
         
-        let dateFormatter = ISO8601DateFormatter()
         for expense in expenses {
             let categoryName = category(for: expense.categoryId)?.name ?? ""
-            let line = "EXPENSE,\(expense.id.uuidString),,\(expense.amount),\(expense.categoryId.uuidString),\"\(escapeCSV(categoryName))\",\(expense.month),\(expense.year),\"\(escapeCSV(expense.note))\",\(dateFormatter.string(from: expense.dateCreated))"
+            let line = "EXPENSE,\(expense.id.uuidString),,\(expense.amount),\(expense.categoryId.uuidString),\"\(escapeCSV(categoryName))\",\(expense.month),\(expense.year),\"\(escapeCSV(expense.note))\",\(dateFormatter.string(from: expense.dateCreated)),,,,,,"
+            csv += line + "\n"
+        }
+        
+        for account in investmentAccounts {
+            let scheduleStr: String
+            if let s = account.statementSchedule {
+                scheduleStr = "\(s.frequency.rawValue);\(s.useLastDay);\(s.specificDay);\(s.startMonth)"
+            } else {
+                scheduleStr = ""
+            }
+            // Extra1=isRetirement, Extra2=statementSchedule
+            let line = "INVEST_ACCOUNT,\(account.id.uuidString),\"\(escapeCSV(account.name))\",\(account.startingAmount),,,,,,\(dateFormatter.string(from: account.startDate)),\(account.isRetirement),\"\(scheduleStr)\",,,,"
+            csv += line + "\n"
+            
+            for snapshot in account.snapshots {
+                // Extra1=accountId
+                let snapLine = "INVEST_SNAPSHOT,\(snapshot.id.uuidString),,\(snapshot.amount),,,,,,\(dateFormatter.string(from: snapshot.date)),\(account.id.uuidString),,,,,"
+                csv += snapLine + "\n"
+            }
+        }
+        
+        for institution in trackingInstitutions {
+            let removedMonth = institution.removedMonth.map { String($0) } ?? ""
+            let removedYear = institution.removedYear.map { String($0) } ?? ""
+            // Extra1=sortOrder, Extra2=addedMonth, Extra3=addedYear, Extra4=removedMonth, Extra5=removedYear
+            let line = "TRACKING,\(institution.id.uuidString),\"\(escapeCSV(institution.name))\",,,,,,,,\(institution.sortOrder),\(institution.addedMonth),\(institution.addedYear),\(removedMonth),\(removedYear),"
+            csv += line + "\n"
+        }
+        
+        for (key, record) in monthCompletions {
+            let idsString = record.completedInstitutionIds.map { $0.uuidString }.joined(separator: ";")
+            // Name=monthKey, Extra1=semicolon-separated institution IDs
+            let line = "MONTH_COMPLETION,,\"\(key)\",,,,,,,,,,,,,\"\(idsString)\""
+            csv += line + "\n"
+        }
+
+        for (year, salary) in yearlySalaries {
+            let line = "YEARLY_SALARY,,,,,,\(year),,,,\(salary),,,,,,"
             csv += line + "\n"
         }
         
@@ -603,6 +703,11 @@ class BudgetStore {
         
         var importedCategories: [Category] = []
         var importedExpenses: [Expense] = []
+        var importedAccounts: [InvestmentAccount] = []
+        var importedSnapshots: [(accountId: UUID, snapshot: AccountSnapshot)] = []
+        var importedInstitutions: [TrackingInstitution] = []
+        var importedCompletions: [String: MonthCompletionRecord] = [:]
+        var importedSalaries: [Int: Decimal] = [:]
         var categoryIdMap: [UUID: UUID] = [:]
         
         let dateFormatter = ISO8601DateFormatter()
@@ -648,12 +753,74 @@ class BudgetStore {
                     dateCreated: dateCreated
                 )
                 importedExpenses.append(expense)
+            } else if type == "INVEST_ACCOUNT" {
+                guard values.count >= 12 else { continue }
+                guard let id = UUID(uuidString: values[1]) else { continue }
+                let name = values[2]
+                guard let startingAmount = Decimal(string: values[3]) else { continue }
+                guard let startDate = dateFormatter.date(from: values[9]) else { continue }
+                let isRetirement = values[10].lowercased() == "true"
+                
+                var schedule: StatementSchedule?
+                if values.count > 11 {
+                    let scheduleStr = values[11]
+                    let parts = scheduleStr.components(separatedBy: ";")
+                    if parts.count == 4,
+                       let freq = Int(parts[0]),
+                       let frequency = StatementSchedule.Frequency(rawValue: freq),
+                       let specificDay = Int(parts[2]),
+                       let startMonth = Int(parts[3]) {
+                        let useLastDay = parts[1].lowercased() == "true"
+                        schedule = StatementSchedule(frequency: frequency, useLastDay: useLastDay, specificDay: specificDay, startMonth: startMonth)
+                    }
+                }
+                
+                let account = InvestmentAccount(id: id, name: name, startDate: startDate, startingAmount: startingAmount, isRetirement: isRetirement, statementSchedule: schedule)
+                importedAccounts.append(account)
+            } else if type == "INVEST_SNAPSHOT" {
+                guard values.count >= 11 else { continue }
+                guard let id = UUID(uuidString: values[1]) else { continue }
+                guard let amount = Decimal(string: values[3]) else { continue }
+                guard let date = dateFormatter.date(from: values[9]) else { continue }
+                guard let accountId = UUID(uuidString: values[10]) else { continue }
+                
+                let snapshot = AccountSnapshot(id: id, date: date, amount: amount)
+                importedSnapshots.append((accountId: accountId, snapshot: snapshot))
+            } else if type == "TRACKING" {
+                guard values.count >= 13 else { continue }
+                guard let id = UUID(uuidString: values[1]) else { continue }
+                let name = values[2]
+                let sortOrder = Int(values[10]) ?? 0
+                guard let addedMonth = Int(values[11]),
+                      let addedYear = Int(values[12]) else { continue }
+                
+                var institution = TrackingInstitution(id: id, name: name, sortOrder: sortOrder, addedMonth: addedMonth, addedYear: addedYear)
+                if values.count > 13, let rm = Int(values[13]) { institution.removedMonth = rm }
+                if values.count > 14, let ry = Int(values[14]) { institution.removedYear = ry }
+                
+                importedInstitutions.append(institution)
+            } else if type == "MONTH_COMPLETION" {
+                guard values.count >= 16 else { continue }
+                let key = values[2]
+                guard !key.isEmpty else { continue }
+                let idsString = values[15]
+                let ids = idsString.components(separatedBy: ";").compactMap { UUID(uuidString: $0) }
+                importedCompletions[key] = MonthCompletionRecord(completedInstitutionIds: Set(ids))
+            } else if type == "YEARLY_SALARY" {
+                guard values.count >= 11 else { continue }
+                guard let year = Int(values[6]),
+                      let salary = Decimal(string: values[10]) else { continue }
+                importedSalaries[year] = salary
             }
         }
         
         if replaceExisting {
             categories = []
             expenses = []
+            investmentAccounts = []
+            trackingInstitutions = []
+            monthCompletions = [:]
+            yearlySalaries = [:]
         }
         
         for category in importedCategories {
@@ -666,8 +833,42 @@ class BudgetStore {
             expenses.append(expense)
         }
         
+        for var account in importedAccounts {
+            let snaps = importedSnapshots.filter { $0.accountId == account.id }.map { $0.snapshot }
+            account.snapshots = snaps
+            if !investmentAccounts.contains(where: { $0.id == account.id }) {
+                investmentAccounts.append(account)
+            }
+        }
+        
+        for institution in importedInstitutions {
+            if !trackingInstitutions.contains(where: { $0.id == institution.id }) {
+                trackingInstitutions.append(institution)
+            }
+        }
+        
+        for (key, record) in importedCompletions {
+            if replaceExisting {
+                monthCompletions[key] = record
+            } else {
+                if let existing = monthCompletions[key] {
+                    monthCompletions[key] = MonthCompletionRecord(completedInstitutionIds: existing.completedInstitutionIds.union(record.completedInstitutionIds))
+                } else {
+                    monthCompletions[key] = record
+                }
+            }
+        }
+        
+        for (year, salary) in importedSalaries {
+            yearlySalaries[year] = salary
+        }
+
         saveCategories()
         saveExpenses()
+        saveInvestmentAccounts()
+        saveTrackingInstitutions()
+        saveMonthCompletions()
+        saveYearlySalaries()
     }
     
     private func parseCSVLine(_ line: String) -> [String] {
@@ -693,8 +894,16 @@ class BudgetStore {
     func clearAllData() {
         categories = []
         expenses = []
+        investmentAccounts = []
+        trackingInstitutions = []
+        monthCompletions = [:]
+        yearlySalaries = [:]
         saveCategories()
         saveExpenses()
+        saveInvestmentAccounts()
+        saveTrackingInstitutions()
+        saveMonthCompletions()
+        saveYearlySalaries()
         createDefaultCategories()
     }
     

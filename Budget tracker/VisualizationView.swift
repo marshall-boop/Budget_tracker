@@ -127,38 +127,53 @@ struct VisualizationView: View {
             if data.allSatisfy({ $0.amount == 0 }) {
                 emptyChartPlaceholder
             } else {
-                Chart(data) { item in
-                    let isPastOrCurrent = item.month <= store.currentMonth && selectedYear == store.currentYear
-                    
-                    if hasHighlights && (item.investmentAmount > 0 || item.housingAmount > 0) {
-                        BarMark(
-                            x: .value("Month", item.monthName),
-                            y: .value("Other", item.otherDouble)
-                        )
-                        .foregroundStyle(isPastOrCurrent ? Color.blue : Color.blue.opacity(0.3))
-                        
-                        if !excludeHousing && item.housingAmount > 0 {
+                let monthlySalaryValue = store.postTaxMonthlySalary(for: selectedYear)
+
+                Chart {
+                    ForEach(data) { item in
+                        let isPastOrCurrent = item.month <= store.currentMonth && selectedYear == store.currentYear
+
+                        if hasHighlights && (item.investmentAmount > 0 || item.housingAmount > 0) {
                             BarMark(
                                 x: .value("Month", item.monthName),
-                                y: .value("Housing", item.housingDouble)
+                                y: .value("Other", item.otherDouble)
                             )
-                            .foregroundStyle(isPastOrCurrent ? Color.orange : Color.orange.opacity(0.3))
-                        }
-                        
-                        if !excludeInvestments && item.investmentAmount > 0 {
+                            .foregroundStyle(isPastOrCurrent ? Color.blue : Color.blue.opacity(0.3))
+
+                            if !excludeHousing && item.housingAmount > 0 {
+                                BarMark(
+                                    x: .value("Month", item.monthName),
+                                    y: .value("Housing", item.housingDouble)
+                                )
+                                .foregroundStyle(isPastOrCurrent ? Color.orange : Color.orange.opacity(0.3))
+                            }
+
+                            if !excludeInvestments && item.investmentAmount > 0 {
+                                BarMark(
+                                    x: .value("Month", item.monthName),
+                                    y: .value("Investment", item.investmentDouble)
+                                )
+                                .foregroundStyle(isPastOrCurrent ? Color.green : Color.green.opacity(0.3))
+                            }
+                        } else {
                             BarMark(
                                 x: .value("Month", item.monthName),
-                                y: .value("Investment", item.investmentDouble)
+                                y: .value("Amount", item.amountDouble)
                             )
-                            .foregroundStyle(isPastOrCurrent ? Color.green : Color.green.opacity(0.3))
+                            .foregroundStyle(isPastOrCurrent ? Color.blue : Color.blue.opacity(0.3))
+                            .cornerRadius(4)
                         }
-                    } else {
-                        BarMark(
-                            x: .value("Month", item.monthName),
-                            y: .value("Amount", item.amountDouble)
-                        )
-                        .foregroundStyle(isPastOrCurrent ? Color.blue : Color.blue.opacity(0.3))
-                        .cornerRadius(4)
+                    }
+
+                    if let ms = monthlySalaryValue {
+                        RuleMark(y: .value("Monthly Salary", NSDecimalNumber(decimal: ms).doubleValue))
+                            .foregroundStyle(.green)
+                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 3]))
+                            .annotation(position: .top, alignment: .trailing) {
+                                Text("Take-home \(formatCurrencyShort(NSDecimalNumber(decimal: ms).doubleValue))/mo")
+                                    .font(.caption2)
+                                    .foregroundStyle(.green)
+                            }
                     }
                 }
                 .chartYAxis {
@@ -173,7 +188,7 @@ struct VisualizationView: View {
                 }
                 .frame(height: 300)
                 
-                monthlySpendingLegend
+                monthlySpendingLegend(showSalary: monthlySalaryValue != nil)
             }
         }
         .padding()
@@ -181,7 +196,7 @@ struct VisualizationView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
     
-    private var monthlySpendingLegend: some View {
+    private func monthlySpendingLegend(showSalary: Bool) -> some View {
         HStack(spacing: 16) {
             HStack(spacing: 4) {
                 Circle()
@@ -220,6 +235,17 @@ struct VisualizationView: View {
                         .fill(Color.blue.opacity(0.3))
                         .frame(width: 8, height: 8)
                     Text("Future months")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if showSalary {
+                HStack(spacing: 4) {
+                    Rectangle()
+                        .fill(Color.green)
+                        .frame(width: 12, height: 2)
+                    Text("Est. take-home / mo")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -672,54 +698,70 @@ struct VisualizationView: View {
             if data.isEmpty {
                 emptyChartPlaceholder
             } else {
-                Chart(data) { item in
-                    let isCurrentYear = item.year == store.currentYear
-                    
-                    if hasHighlights && (item.investmentAmount > 0 || item.housingAmount > 0) {
-                        BarMark(
-                            x: .value("Year", String(item.year)),
-                            y: .value("Other", item.otherDouble)
-                        )
-                        .foregroundStyle(isCurrentYear ? Color.purple : Color.blue)
-                        
-                        if !excludeHousing && item.housingAmount > 0 {
+                let hasSalaryData = data.contains { store.postTaxSalary(for: $0.year) != nil }
+
+                Chart {
+                    ForEach(data) { item in
+                        let isCurrentYear = item.year == store.currentYear
+
+                        if hasHighlights && (item.investmentAmount > 0 || item.housingAmount > 0) {
                             BarMark(
                                 x: .value("Year", String(item.year)),
-                                y: .value("Housing", item.housingDouble)
+                                y: .value("Other", item.otherDouble)
                             )
-                            .foregroundStyle(Color.orange)
-                        }
-                        
-                        if !excludeInvestments && item.investmentAmount > 0 {
+                            .foregroundStyle(isCurrentYear ? Color.purple : Color.blue)
+
+                            if !excludeHousing && item.housingAmount > 0 {
+                                BarMark(
+                                    x: .value("Year", String(item.year)),
+                                    y: .value("Housing", item.housingDouble)
+                                )
+                                .foregroundStyle(Color.orange)
+                            }
+
+                            if !excludeInvestments && item.investmentAmount > 0 {
+                                BarMark(
+                                    x: .value("Year", String(item.year)),
+                                    y: .value("Investment", item.investmentDouble)
+                                )
+                                .foregroundStyle(Color.green)
+                            }
+
+                            if isCurrentYear && item.projectedDouble > item.amountDouble {
+                                BarMark(
+                                    x: .value("Year", String(item.year)),
+                                    y: .value("Projected", item.projectedDouble - item.amountDouble)
+                                )
+                                .foregroundStyle(Color.purple.opacity(0.3))
+                            }
+                        } else {
                             BarMark(
                                 x: .value("Year", String(item.year)),
-                                y: .value("Investment", item.investmentDouble)
+                                y: .value("Amount", item.amountDouble)
                             )
-                            .foregroundStyle(Color.green)
-                        }
-                        
-                        if isCurrentYear && item.projectedDouble > item.amountDouble {
-                            BarMark(
-                                x: .value("Year", String(item.year)),
-                                y: .value("Projected", item.projectedDouble - item.amountDouble)
-                            )
-                            .foregroundStyle(Color.purple.opacity(0.3))
-                        }
-                    } else {
-                        BarMark(
-                            x: .value("Year", String(item.year)),
-                            y: .value("Amount", item.amountDouble)
-                        )
-                        .foregroundStyle(isCurrentYear ? Color.purple : Color.blue)
-                        .cornerRadius(4)
-                        
-                        if isCurrentYear && item.projectedDouble > item.amountDouble {
-                            BarMark(
-                                x: .value("Year", String(item.year)),
-                                y: .value("Projected", item.projectedDouble - item.amountDouble)
-                            )
-                            .foregroundStyle(Color.purple.opacity(0.3))
+                            .foregroundStyle(isCurrentYear ? Color.purple : Color.blue)
                             .cornerRadius(4)
+
+                            if isCurrentYear && item.projectedDouble > item.amountDouble {
+                                BarMark(
+                                    x: .value("Year", String(item.year)),
+                                    y: .value("Projected", item.projectedDouble - item.amountDouble)
+                                )
+                                .foregroundStyle(Color.purple.opacity(0.3))
+                                .cornerRadius(4)
+                            }
+                        }
+
+                        if let postTax = store.postTaxSalary(for: item.year) {
+                            PointMark(
+                                x: .value("Year", String(item.year)),
+                                y: .value("Take-home", NSDecimalNumber(decimal: postTax).doubleValue)
+                            )
+                            .symbol {
+                                Image(systemName: "line.horizontal")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(.green)
+                            }
                         }
                     }
                 }
@@ -735,7 +777,7 @@ struct VisualizationView: View {
                 }
                 .frame(height: 300)
                 
-                yearComparisonLegend
+                yearComparisonLegend(showSalary: hasSalaryData)
             }
         }
         .padding()
@@ -743,7 +785,7 @@ struct VisualizationView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
     
-    private var yearComparisonLegend: some View {
+    private func yearComparisonLegend(showSalary: Bool) -> some View {
         HStack(spacing: 16) {
             HStack(spacing: 4) {
                 Circle()
@@ -792,6 +834,17 @@ struct VisualizationView: View {
                 Text("Projected")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            if showSalary {
+                HStack(spacing: 4) {
+                    Image(systemName: "line.horizontal")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.green)
+                    Text("Est. take-home")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }

@@ -205,7 +205,8 @@ struct AnalyticsView: View {
                         total: store.filteredTotalForYear(currentYear, excluding: excludedCategoryIds),
                         projected: store.filteredProjectedYearTotal(for: currentYear, excluding: excludedCategoryIds),
                         isCurrentYear: true,
-                        maxTotal: maxYearTotal
+                        maxTotal: maxYearTotal,
+                        salary: store.postTaxSalary(for: currentYear)
                     )
                     
                     ForEach(previousYears, id: \.self) { year in
@@ -214,7 +215,8 @@ struct AnalyticsView: View {
                             total: store.filteredTotalForYear(year, excluding: excludedCategoryIds),
                             projected: nil,
                             isCurrentYear: false,
-                            maxTotal: maxYearTotal
+                            maxTotal: maxYearTotal,
+                            salary: store.postTaxSalary(for: year)
                         )
                     }
                 }
@@ -321,11 +323,17 @@ struct YearComparisonRow: View {
     let projected: Decimal?
     let isCurrentYear: Bool
     let maxTotal: Decimal
+    var salary: Decimal? = nil
     
     private var barWidth: CGFloat {
         let displayTotal = projected ?? total
         guard maxTotal > 0 else { return 0 }
         return CGFloat(truncating: (displayTotal / maxTotal) as NSDecimalNumber)
+    }
+
+    private var salaryTickPosition: CGFloat? {
+        guard let salary = salary, maxTotal > 0 else { return nil }
+        return CGFloat(truncating: (salary / maxTotal) as NSDecimalNumber)
     }
     
     var body: some View {
@@ -342,6 +350,17 @@ struct YearComparisonRow: View {
                 }
                 
                 Spacer()
+
+                if let salary = salary {
+                    HStack(spacing: 3) {
+                        Image(systemName: "dollarsign.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                        Text("Take-home: \(formatCurrency(salary))")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                }
                 
                 if let projected = projected, isCurrentYear {
                     Text("\(formatCurrency(total)) spent")
@@ -377,9 +396,17 @@ struct YearComparisonRow: View {
                             .fill(Color.blue)
                             .frame(width: geometry.size.width * barWidth, height: 8)
                     }
+
+                    if let tickPos = salaryTickPosition {
+                        let xOffset = min(geometry.size.width * tickPos, geometry.size.width)
+                        Rectangle()
+                            .fill(Color.green)
+                            .frame(width: 2, height: 16)
+                            .offset(x: xOffset - 1)
+                    }
                 }
             }
-            .frame(height: 8)
+            .frame(height: 16)
         }
         .padding(.vertical, 4)
     }

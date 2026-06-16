@@ -137,6 +137,9 @@ struct BudgetView: View {
     @State private var currentMatchIndex = 0
     @State private var activeMatchId: UUID?
     @State private var expenseDisplayMode: ExpenseDisplayMode = .chronological
+    @State private var showSalarySheet = false
+    @State private var salarySheetYear: Int = 2026
+    @State private var salaryInput: String = ""
     @FocusState private var isSearchFieldFocused: Bool
     
     enum ExpenseDisplayMode: String, CaseIterable {
@@ -306,19 +309,88 @@ struct BudgetView: View {
         List(selection: $selectedYear) {
             Section("Years") {
                 ForEach(store.availableYears, id: \.self) { year in
-                    HStack {
-                        Text(String(year))
-                        Spacer()
-                        Text(formatCurrency(store.totalForYear(year)))
-                            .foregroundStyle(.secondary)
-                            .font(.caption)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(String(year))
+                            Spacer()
+                            Text(formatCurrency(store.totalForYear(year)))
+                                .foregroundStyle(.secondary)
+                                .font(.caption)
+                        }
+                        if let salary = store.salary(for: year) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "dollarsign.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.green)
+                                Text("W2: \(formatCurrency(salary))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.green)
+                            }
+                        }
                     }
                     .tag(year)
+                    .contextMenu {
+                        if store.salary(for: year) != nil {
+                            Button("Edit W2 Salary") {
+                                salarySheetYear = year
+                                salaryInput = "\(store.salary(for: year) ?? 0)"
+                                showSalarySheet = true
+                            }
+                            Button("Remove W2 Salary", role: .destructive) {
+                                store.removeSalary(for: year)
+                            }
+                        } else {
+                            Button("Add W2 Salary") {
+                                salarySheetYear = year
+                                salaryInput = ""
+                                showSalarySheet = true
+                            }
+                        }
+                    }
                 }
             }
         }
         .listStyle(.sidebar)
         .frame(minWidth: 150, maxWidth: 200)
+        .sheet(isPresented: $showSalarySheet) {
+            salaryEntrySheet
+        }
+    }
+
+    private var salaryEntrySheet: some View {
+        VStack(spacing: 16) {
+            Text("W2 Salary for \(String(salarySheetYear))")
+                .font(.headline)
+
+            TextField("Annual salary", text: $salaryInput)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 200)
+                .onSubmit {
+                    saveSalaryFromSheet()
+                }
+
+            HStack {
+                Button("Cancel") {
+                    showSalarySheet = false
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("Save") {
+                    saveSalaryFromSheet()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(Decimal(string: salaryInput.replacingOccurrences(of: ",", with: "")) == nil)
+            }
+        }
+        .padding(24)
+    }
+
+    private func saveSalaryFromSheet() {
+        let cleaned = salaryInput.replacingOccurrences(of: ",", with: "").replacingOccurrences(of: "$", with: "")
+        if let value = Decimal(string: cleaned), value > 0 {
+            store.setSalary(value, for: salarySheetYear)
+        }
+        showSalarySheet = false
     }
     
     private var yearHeader: some View {
@@ -329,6 +401,16 @@ struct BudgetView: View {
             Text("Total: \(formatCurrency(store.totalForYear(selectedYear)))")
                 .font(.title2)
                 .foregroundStyle(.secondary)
+
+            if let salary = store.salary(for: selectedYear) {
+                HStack(spacing: 4) {
+                    Image(systemName: "dollarsign.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("W2 Salary: \(formatCurrency(salary))")
+                        .font(.subheadline)
+                        .foregroundStyle(.green)
+                }
+            }
             
             Picker("Display", selection: $expenseDisplayMode) {
                 ForEach(ExpenseDisplayMode.allCases, id: \.self) { mode in

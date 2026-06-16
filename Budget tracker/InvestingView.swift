@@ -37,10 +37,7 @@ struct InvestingView: View {
             case .myData:
                 MyDataView(store: store, showingAddAccount: $showingAddAccount, accountToEdit: $accountToEdit)
             case .simulation:
-                Text("Simulation")
-                    .font(.title2)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                SimulationView(store: store)
             }
         }
         .sheet(isPresented: $showingAddAccount) {
@@ -270,6 +267,579 @@ private struct MyDataView: View {
             return (formatter.string(from: NSNumber(value: doubleVal / 1_000)) ?? "$0") + "K"
         }
         return formatter.string(from: amount as NSDecimalNumber) ?? "$0"
+    }
+}
+
+// MARK: - Simulation View
+
+private struct SimulationView: View {
+    @Bindable var store: BudgetStore
+    @State private var showOverlay = false
+    @State private var hoverDate: Date?
+
+    private var currentYear: Int {
+        Calendar.current.component(.year, from: Date())
+    }
+
+    private var historicalPersonal: [(Date, Double)] {
+        var points = store.aggregatedBrokerageDataPoints.map {
+            ($0.0, NSDecimalNumber(decimal: $0.1).doubleValue)
+        }
+        let projStart = Calendar.current.date(from: DateComponents(year: currentYear, month: 1, day: 1))!
+        if let lastDate = points.last?.0, lastDate < projStart {
+            points.append((projStart, NSDecimalNumber(decimal: store.totalBrokerageValue).doubleValue))
+        }
+        return points
+    }
+
+    private var historicalRetirement: [(Date, Double)] {
+        var points = store.aggregatedRetirementDataPoints.map {
+            ($0.0, NSDecimalNumber(decimal: $0.1).doubleValue)
+        }
+        let projStart = Calendar.current.date(from: DateComponents(year: currentYear, month: 1, day: 1))!
+        if let lastDate = points.last?.0, lastDate < projStart {
+            points.append((projStart, NSDecimalNumber(decimal: store.totalRetirementValue).doubleValue))
+        }
+        return points
+    }
+
+    private var result: SimulationResult {
+        SimulationEngine.run(
+            personalStartValue: NSDecimalNumber(decimal: store.totalBrokerageValue).doubleValue,
+            retirementStartValue: NSDecimalNumber(decimal: store.totalRetirementValue).doubleValue,
+            startYear: currentYear,
+            inputs: store.simulationInputs
+        )
+    }
+
+    private var todayDate: Date { Date() }
+
+    private var retirementDate: Date {
+        Calendar.current.date(from: DateComponents(year: store.simulationInputs.retirementYear, month: 1, day: 1))!
+    }
+
+    private var chartXDomain: ClosedRange<Date> {
+        let cal = Calendar.current
+        let allDates = historicalPersonal.map(\.0) + historicalRetirement.map(\.0)
+        let earliest = allDates.min() ?? cal.date(from: DateComponents(year: currentYear, month: 1, day: 1))!
+        let latest = cal.date(from: DateComponents(year: 2085, month: 1, day: 1))!
+        return earliest...latest
+    }
+
+    private func interpolateValue(in series: [(Date, Double)], at date: Date) -> Double? {
+        guard let first = series.first else { return nil }
+        let target = date.timeIntervalSince1970
+        if target <= first.0.timeIntervalSince1970 { return first.1 }
+        var best = first.1
+        for point in series {
+            if point.0.timeIntervalSince1970 <= target {
+                best = point.1
+            } else {
+                break
+            }
+        }
+        return best
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                if showOverlay {
+                    overlayChartCard
+                } else {
+                    chartCard(title: "Personal Investments Projection", historical: historicalPersonal, sp500: result.personalSP500, custom: result.personalCustom)
+                    chartCard(title: "Retirement Investments Projection", historical: historicalRetirement, sp500: result.retirementSP500, custom: result.retirementCustom)
+                }
+
+                HStack {
+                    Toggle("Overlay Charts", isOn: $showOverlay)
+                        .toggleStyle(.checkbox)
+                    Spacer()
+                }
+
+                contributionsSection
+                returnsSection
+                retirementSection
+                stockOptionsSection
+                homePurchaseSection
+            }
+            .padding()
+        }
+        .onChange(of: store.simulationInputs) { _, _ in
+            store.saveSimulationInputs()
+        }
+    }
+
+    // MARK: Charts
+
+    private func chartCard(title: String, historical: [(Date, Double)], sp500: [(Date, Double)], custom: [(Date, Double)]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                if let hoverDate {
+                    let year = Calendar.current.component(.year, from: hoverDate)
+                    HStack(spacing: 12) {
+                        Text(String(year)).font(.subheadline.bold()).monospacedDigit()
+                        if let v = interpolateValue(in: sp500, at: hoverDate) {
+                            HStack(spacing: 3) {
+                                Circle().fill(.green).frame(width: 6, height: 6)
+                                Text(formatCompactCurrency(v)).font(.caption).foregroundStyle(.green).monospacedDigit()
+                            }
+                        }
+                        if let v = interpolateValue(in: custom, at: hoverDate) {
+                            HStack(spacing: 3) {
+                                Circle().fill(.orange).frame(width: 6, height: 6)
+                                Text(formatCompactCurrency(v)).font(.caption).foregroundStyle(.orange).monospacedDigit()
+                            }
+                        }
+                    }
+                }
+            }
+
+            Chart {
+                ForEach(Array(historical.enumerated()), id: \.offset) { _, pt in
+                    LineMark(x: .value("Date", pt.0), y: .value("Value", pt.1), series: .value("S", "Historical"))
+                        .foregroundStyle(.blue)
+                        .interpolationMethod(.monotone)
+                }
+                ForEach(Array(sp500.enumerated()), id: \.offset) { _, pt in
+                    LineMark(x: .value("Date", pt.0), y: .value("Value", pt.1), series: .value("S", "SP500"))
+                        .foregroundStyle(.green)
+                        .interpolationMethod(.monotone)
+                }
+                ForEach(Array(custom.enumerated()), id: \.offset) { _, pt in
+                    LineMark(x: .value("Date", pt.0), y: .value("Value", pt.1), series: .value("S", "Custom"))
+                        .foregroundStyle(.orange)
+                        .interpolationMethod(.monotone)
+                }
+                RuleMark(x: .value("Date", todayDate))
+                    .foregroundStyle(.gray.opacity(0.5))
+                    .lineStyle(StrokeStyle(dash: [5, 5]))
+                RuleMark(x: .value("Date", retirementDate))
+                    .foregroundStyle(.purple.opacity(0.5))
+                    .lineStyle(StrokeStyle(dash: [5, 5]))
+                if let hoverDate {
+                    RuleMark(x: .value("Date", hoverDate))
+                        .foregroundStyle(.white.opacity(0.3))
+                }
+            }
+            .chartXScale(domain: chartXDomain)
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .year, count: 5)) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: .dateTime.year())
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let v = value.as(Double.self) { Text(formatCompactCurrency(v)) }
+                    }
+                }
+            }
+            .frame(height: 300)
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                if let plotFrame = proxy.plotFrame {
+                                    let plotOrigin = geo[plotFrame].origin
+                                    hoverDate = proxy.value(atX: location.x - plotOrigin.x, as: Date.self)
+                                }
+                            case .ended:
+                                hoverDate = nil
+                            }
+                        }
+                }
+            }
+
+            chartLegend
+        }
+        .padding()
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.1), radius: 2, x: 0, y: 1)
+    }
+
+    private var overlayChartCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Combined Investments Projection").font(.headline)
+                Spacer()
+                if let hoverDate {
+                    let year = Calendar.current.component(.year, from: hoverDate)
+                    HStack(spacing: 10) {
+                        Text(String(year)).font(.subheadline.bold()).monospacedDigit()
+                        if let v = interpolateValue(in: result.personalSP500, at: hoverDate) {
+                            HStack(spacing: 3) {
+                                Circle().fill(.blue.opacity(0.5)).frame(width: 6, height: 6)
+                                Text(formatCompactCurrency(v)).font(.caption).foregroundStyle(.blue).monospacedDigit()
+                            }
+                        }
+                        if let v = interpolateValue(in: result.personalCustom, at: hoverDate) {
+                            HStack(spacing: 3) {
+                                Circle().fill(.orange).frame(width: 6, height: 6)
+                                Text(formatCompactCurrency(v)).font(.caption).foregroundStyle(.orange).monospacedDigit()
+                            }
+                        }
+                        if let v = interpolateValue(in: result.retirementSP500, at: hoverDate) {
+                            HStack(spacing: 3) {
+                                Circle().fill(.green.opacity(0.5)).frame(width: 6, height: 6)
+                                Text(formatCompactCurrency(v)).font(.caption).foregroundStyle(.green).monospacedDigit()
+                            }
+                        }
+                        if let v = interpolateValue(in: result.retirementCustom, at: hoverDate) {
+                            HStack(spacing: 3) {
+                                Circle().fill(.teal).frame(width: 6, height: 6)
+                                Text(formatCompactCurrency(v)).font(.caption).foregroundStyle(.teal).monospacedDigit()
+                            }
+                        }
+                    }
+                }
+            }
+
+            Chart {
+                ForEach(Array(historicalPersonal.enumerated()), id: \.offset) { _, pt in
+                    LineMark(x: .value("Date", pt.0), y: .value("Value", pt.1), series: .value("S", "PH"))
+                        .foregroundStyle(.blue)
+                        .interpolationMethod(.monotone)
+                }
+                ForEach(Array(result.personalSP500.enumerated()), id: \.offset) { _, pt in
+                    LineMark(x: .value("Date", pt.0), y: .value("Value", pt.1), series: .value("S", "PS"))
+                        .foregroundStyle(.blue.opacity(0.5))
+                        .interpolationMethod(.monotone)
+                        .lineStyle(StrokeStyle(dash: [5, 3]))
+                }
+                ForEach(Array(result.personalCustom.enumerated()), id: \.offset) { _, pt in
+                    LineMark(x: .value("Date", pt.0), y: .value("Value", pt.1), series: .value("S", "PC"))
+                        .foregroundStyle(.orange)
+                        .interpolationMethod(.monotone)
+                        .lineStyle(StrokeStyle(dash: [5, 3]))
+                }
+                ForEach(Array(historicalRetirement.enumerated()), id: \.offset) { _, pt in
+                    LineMark(x: .value("Date", pt.0), y: .value("Value", pt.1), series: .value("S", "RH"))
+                        .foregroundStyle(.green)
+                        .interpolationMethod(.monotone)
+                }
+                ForEach(Array(result.retirementSP500.enumerated()), id: \.offset) { _, pt in
+                    LineMark(x: .value("Date", pt.0), y: .value("Value", pt.1), series: .value("S", "RS"))
+                        .foregroundStyle(.green.opacity(0.5))
+                        .interpolationMethod(.monotone)
+                        .lineStyle(StrokeStyle(dash: [5, 3]))
+                }
+                ForEach(Array(result.retirementCustom.enumerated()), id: \.offset) { _, pt in
+                    LineMark(x: .value("Date", pt.0), y: .value("Value", pt.1), series: .value("S", "RC"))
+                        .foregroundStyle(.teal)
+                        .interpolationMethod(.monotone)
+                        .lineStyle(StrokeStyle(dash: [5, 3]))
+                }
+                RuleMark(x: .value("Date", todayDate))
+                    .foregroundStyle(.gray.opacity(0.5))
+                    .lineStyle(StrokeStyle(dash: [5, 5]))
+                RuleMark(x: .value("Date", retirementDate))
+                    .foregroundStyle(.purple.opacity(0.5))
+                    .lineStyle(StrokeStyle(dash: [5, 5]))
+                if let hoverDate {
+                    RuleMark(x: .value("Date", hoverDate))
+                        .foregroundStyle(.white.opacity(0.3))
+                }
+            }
+            .chartXScale(domain: chartXDomain)
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .year, count: 5)) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: .dateTime.year())
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let v = value.as(Double.self) { Text(formatCompactCurrency(v)) }
+                    }
+                }
+            }
+            .frame(height: 350)
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                if let plotFrame = proxy.plotFrame {
+                                    let plotOrigin = geo[plotFrame].origin
+                                    hoverDate = proxy.value(atX: location.x - plotOrigin.x, as: Date.self)
+                                }
+                            case .ended:
+                                hoverDate = nil
+                            }
+                        }
+                }
+            }
+
+            overlayLegend
+        }
+        .padding()
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.1), radius: 2, x: 0, y: 1)
+    }
+
+    private var chartLegend: some View {
+        HStack(spacing: 16) {
+            legendDot(color: .blue, label: "Historical")
+            legendDot(color: .green, label: "S&P 500 (7%)")
+            legendDot(color: .orange, label: "Custom (\(formatRate(store.simulationInputs.customReturnRate)))")
+            legendLine(color: .gray, label: "Today")
+            legendLine(color: .purple, label: "Retirement")
+            Spacer()
+        }
+    }
+
+    private var overlayLegend: some View {
+        HStack(spacing: 16) {
+            legendDot(color: .blue, label: "Personal")
+            legendDot(color: .orange, label: "Personal Custom")
+            legendDot(color: .green, label: "Retirement")
+            legendDot(color: .teal, label: "Retirement Custom")
+            legendLine(color: .gray, label: "Today")
+            legendLine(color: .purple, label: "Retirement Year")
+            Spacer()
+        }
+    }
+
+    private func legendDot(color: Color, label: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(label).font(.caption)
+        }
+    }
+
+    private func legendLine(color: Color, label: String) -> some View {
+        HStack(spacing: 4) {
+            Rectangle().fill(color.opacity(0.5)).frame(width: 14, height: 2)
+            Text(label).font(.caption)
+        }
+    }
+
+    // MARK: Input Sections
+
+    private var contributionsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Contributions").font(.headline)
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Personal Yearly").font(.subheadline).foregroundStyle(.secondary)
+                    TextField("", value: $store.simulationInputs.personalYearlyContribution, format: .currency(code: "USD"))
+                        .textFieldStyle(.roundedBorder)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("401k Yearly").font(.subheadline).foregroundStyle(.secondary)
+                    TextField("", value: $store.simulationInputs.retirementYearlyContribution, format: .currency(code: "USD"))
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+        }
+        .padding()
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.1), radius: 2, x: 0, y: 1)
+    }
+
+    private var returnsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Returns").font(.headline)
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Custom Return Rate").font(.subheadline).foregroundStyle(.secondary)
+                    HStack {
+                        TextField("", value: $store.simulationInputs.customReturnRate, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 80)
+                        Text("%")
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Inflation Rate").font(.subheadline).foregroundStyle(.secondary)
+                    HStack {
+                        TextField("", value: $store.simulationInputs.inflationRate, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 80)
+                        Text("%")
+                    }
+                }
+            }
+        }
+        .padding()
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.1), radius: 2, x: 0, y: 1)
+    }
+
+    private var retirementSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Retirement").font(.headline)
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Year of Retirement").font(.subheadline).foregroundStyle(.secondary)
+                    TextField("", value: $store.simulationInputs.retirementYear, format: .number.grouping(.never))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 100)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Yearly Expenses in Retirement").font(.subheadline).foregroundStyle(.secondary)
+                    TextField("", value: $store.simulationInputs.yearlyRetirementExpenses, format: .currency(code: "USD"))
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+        }
+        .padding()
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.1), radius: 2, x: 0, y: 1)
+    }
+
+    private var stockOptionsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Stock Options").font(.headline)
+                Spacer()
+                Button {
+                    store.simulationInputs.stockOptionGrants.append(StockOptionGrant())
+                } label: {
+                    Label("Add Grant", systemImage: "plus")
+                }
+            }
+
+            ForEach($store.simulationInputs.stockOptionGrants) { $grant in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        TextField("Grant Name", text: $grant.name)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.headline)
+                        Spacer()
+                        Button {
+                            store.simulationInputs.stockOptionGrants.removeAll { $0.id == grant.id }
+                        } label: {
+                            Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading) {
+                            Text("Quantity").font(.caption).foregroundStyle(.secondary)
+                            TextField("", value: $grant.quantity, format: .number)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        VStack(alignment: .leading) {
+                            Text("Strike Price").font(.caption).foregroundStyle(.secondary)
+                            TextField("", value: $grant.strikePrice, format: .currency(code: "USD"))
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        VStack(alignment: .leading) {
+                            Text("FMV").font(.caption).foregroundStyle(.secondary)
+                            TextField("", value: $grant.fmv, format: .currency(code: "USD"))
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        VStack(alignment: .leading) {
+                            Text("Tax Rate").font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 2) {
+                                TextField("", value: $grant.taxRate, format: .number)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 60)
+                                Text("%").font(.caption)
+                            }
+                        }
+                        VStack(alignment: .leading) {
+                            Text("Net Value").font(.caption).foregroundStyle(.secondary)
+                            let netValue = Double(grant.quantity) * max(0, grant.fmv - grant.strikePrice) * (1.0 - grant.taxRate / 100.0)
+                            Text(netValue, format: .currency(code: "USD"))
+                                .font(.caption.bold())
+                                .foregroundStyle(.green)
+                                .padding(.vertical, 4)
+                        }
+                    }
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading) {
+                            Text("Sale Year").font(.caption).foregroundStyle(.secondary)
+                            TextField("", value: $grant.saleYear, format: .number.grouping(.never))
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 80)
+                        }
+                        VStack(alignment: .leading) {
+                            Text("Vest Start Year").font(.caption).foregroundStyle(.secondary)
+                            TextField("", value: $grant.vestingStartYear, format: .number.grouping(.never))
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 80)
+                        }
+                        VStack(alignment: .leading) {
+                            Text("Vest Duration (years)").font(.caption).foregroundStyle(.secondary)
+                            TextField("", value: $grant.vestingYears, format: .number)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 80)
+                        }
+                        Spacer()
+                    }
+                }
+                .padding()
+                .background(Color(nsColor: .windowBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding()
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.1), radius: 2, x: 0, y: 1)
+    }
+
+    private var homePurchaseSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Home Purchase").font(.headline)
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Purchase Value").font(.subheadline).foregroundStyle(.secondary)
+                    TextField("", value: $store.simulationInputs.homePurchaseValue, format: .currency(code: "USD"))
+                        .textFieldStyle(.roundedBorder)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Purchase Year").font(.subheadline).foregroundStyle(.secondary)
+                    TextField("", value: $store.simulationInputs.homePurchaseYear, format: .number.grouping(.never))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 100)
+                }
+            }
+        }
+        .padding()
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.1), radius: 2, x: 0, y: 1)
+    }
+
+    // MARK: Helpers
+
+    private func formatRate(_ rate: Double) -> String {
+        String(format: "%.1f%%", rate)
+    }
+
+    private func formatCompactCurrency(_ value: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = "USD"
+        formatter.maximumFractionDigits = 0
+        if abs(value) >= 1_000_000 {
+            formatter.maximumFractionDigits = 1
+            return (formatter.string(from: NSNumber(value: value / 1_000_000)) ?? "$0") + "M"
+        } else if abs(value) >= 1_000 {
+            formatter.maximumFractionDigits = 0
+            return (formatter.string(from: NSNumber(value: value / 1_000)) ?? "$0") + "K"
+        }
+        return formatter.string(from: NSNumber(value: value)) ?? "$0"
     }
 }
 
