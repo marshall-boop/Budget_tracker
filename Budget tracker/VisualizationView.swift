@@ -571,7 +571,7 @@ struct VisualizationView: View {
             .popover(isPresented: $showCategoryDropdown, arrowEdge: .bottom) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(store.categories) { category in
+                        ForEach(store.sortedCategories) { category in
                             Button {
                                 if selectedCategoryIds.contains(category.id) {
                                     selectedCategoryIds.remove(category.id)
@@ -778,11 +778,110 @@ struct VisualizationView: View {
                 .frame(height: 300)
                 
                 yearComparisonLegend(showSalary: hasSalaryData)
+                
+                netGainLossSection(data: data)
             }
         }
         .padding()
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+    
+    private func netGainLossSection(data: [YearDataPoint]) -> some View {
+        let points = netGainLossData(data: data)
+        
+        return VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Net Gain/Loss")
+                    .font(.subheadline.weight(.semibold))
+                
+                Text("Money spent vs. estimated take-home salary")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            
+            if points.isEmpty {
+                Text("Add a salary in the budget section to see net gain/loss")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            } else {
+                let yDomain = netGainLossYDomain(points: points)
+                
+                Chart {
+                    RuleMark(y: .value("Break even", 0))
+                        .foregroundStyle(Color.secondary.opacity(0.5))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    
+                    ForEach(points) { point in
+                        LineMark(
+                            x: .value("Year", String(point.year)),
+                            y: .value("Net", point.percentDouble)
+                        )
+                        .foregroundStyle(Color.blue)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .interpolationMethod(.linear)
+                        
+                        PointMark(
+                            x: .value("Year", String(point.year)),
+                            y: .value("Net", point.percentDouble)
+                        )
+                        .foregroundStyle(point.isGain ? Color.green : Color.red)
+                        .symbolSize(80)
+                    }
+                }
+                .chartYScale(domain: yDomain)
+                .chartYAxis {
+                    AxisMarks(position: .leading) { value in
+                        AxisGridLine()
+                        AxisValueLabel {
+                            if let percent = value.as(Double.self) {
+                                Text("\(Int(percent))%")
+                            }
+                        }
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks { value in
+                        AxisValueLabel {
+                            if let yearString = value.as(String.self),
+                               let point = points.first(where: { String($0.year) == yearString }) {
+                                VStack(spacing: 1) {
+                                    Text(yearString)
+                                    Text("\(point.isGain ? "+" : "-")\(formatCurrency(abs(point.net)))")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(point.isGain ? Color.green : Color.red)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(height: 200)
+            }
+        }
+        .padding(.top, 4)
+    }
+    
+    private func netGainLossYDomain(points: [NetGainLossDataPoint]) -> ClosedRange<Double> {
+        let values = points.map(\.percentDouble)
+        guard let low = values.min(), let high = values.max() else { return -10...10 }
+        
+        let span = high - low
+        let padding = span > 0 ? span * 0.1 : max(abs(high) * 0.1, 1)
+        return (low - padding)...(high + padding)
+    }
+    
+    private func netGainLossData(data: [YearDataPoint]) -> [NetGainLossDataPoint] {
+        data.compactMap { item in
+            guard let postTax = store.postTaxSalary(for: item.year), postTax != 0 else { return nil }
+            let net = postTax - item.amount
+            return NetGainLossDataPoint(
+                year: item.year,
+                net: net,
+                percent: (net / postTax) * 100
+            )
+        }
     }
     
     private func yearComparisonLegend(showSalary: Bool) -> some View {
@@ -1164,6 +1263,21 @@ struct MultiCategoryMonthDataPoint: Identifiable {
     
     var totalDouble: Double {
         NSDecimalNumber(decimal: total).doubleValue
+    }
+}
+
+struct NetGainLossDataPoint: Identifiable {
+    let id = UUID()
+    let year: Int
+    let net: Decimal
+    let percent: Decimal
+    
+    var isGain: Bool {
+        net >= 0
+    }
+    
+    var percentDouble: Double {
+        NSDecimalNumber(decimal: percent).doubleValue
     }
 }
 

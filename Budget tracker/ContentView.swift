@@ -24,11 +24,11 @@ enum AppTab: String, CaseIterable {
 }
 
 struct ContentView: View {
+    @Environment(\.openWindow) private var openWindow
     @State var store: BudgetStore
     @State private var selectedTab: AppTab = .budget
     @State private var showingAddExpense = false
     @State private var showingCategoryManagement = false
-    @State private var showingCSVImport = false
     @State private var showingDataManagement = false
     @State private var expenseToEdit: Expense?
     
@@ -52,7 +52,7 @@ struct ContentView: View {
                 .help("Add New Expense")
                 
                 Button {
-                    showingCSVImport = true
+                    openWindow(id: WindowID.csvImport)
                 } label: {
                     Label("Import CSV", systemImage: "square.and.arrow.down")
                 }
@@ -82,9 +82,6 @@ struct ContentView: View {
         .sheet(isPresented: $showingCategoryManagement) {
             CategoryManagementView(store: store)
         }
-        .sheet(isPresented: $showingCSVImport) {
-            CSVImportView(store: store)
-        }
         .sheet(isPresented: $showingDataManagement) {
             DataManagementView(store: store)
         }
@@ -92,7 +89,7 @@ struct ContentView: View {
             showingAddExpense = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .importCSV)) { _ in
-            showingCSVImport = true
+            openWindow(id: WindowID.csvImport)
         }
         .onReceive(NotificationCenter.default.publisher(for: .dataManagement)) { _ in
             showingDataManagement = true
@@ -140,6 +137,7 @@ struct BudgetView: View {
     @State private var showSalarySheet = false
     @State private var salarySheetYear: Int = 2026
     @State private var salaryInput: String = ""
+    @AppStorage("collapsedCompletedMonths") private var collapsedMonthsStorage: String = ""
     @FocusState private var isSearchFieldFocused: Bool
     
     enum ExpenseDisplayMode: String, CaseIterable {
@@ -166,12 +164,36 @@ struct BudgetView: View {
         guard !searchText.isEmpty else { return [] }
         let query = searchText.lowercased()
         var results: [Expense] = []
-        for month in (1...12) where expandedMonths.contains(month) {
+        for month in (1...12) where expandedMonths.contains(month) && !isCollapsed(month) {
             let expenses = store.expensesForMonth(month, year: selectedYear)
                 .sorted { $0.dateCreated > $1.dateCreated }
             results.append(contentsOf: expenses.filter { matchesSearch($0, query: query) })
         }
         return results
+    }
+    
+    private var collapsedMonthKeys: Set<String> {
+        Set(collapsedMonthsStorage.split(separator: ",").map(String.init))
+    }
+    
+    private func collapseKey(_ month: Int) -> String {
+        "\(selectedYear)-\(month)"
+    }
+    
+    private func isCollapsed(_ month: Int) -> Bool {
+        collapsedMonthKeys.contains(collapseKey(month))
+            && store.allInstitutionsCompleted(month: month, year: selectedYear)
+    }
+    
+    private func toggleCollapsed(_ month: Int) {
+        var keys = collapsedMonthKeys
+        let key = collapseKey(month)
+        if keys.contains(key) {
+            keys.remove(key)
+        } else {
+            keys.insert(key)
+        }
+        collapsedMonthsStorage = keys.sorted().joined(separator: ",")
     }
     
     private func navigateMatch(forward: Bool) {
@@ -201,6 +223,7 @@ struct BudgetView: View {
                                     month: month,
                                     year: selectedYear,
                                     isExpanded: expandedMonths.contains(month),
+                                    isCollapsed: isCollapsed(month),
                                     searchText: isSearching ? searchText : "",
                                     activeMatchId: isSearching ? activeMatchId : nil,
                                     displayMode: expenseDisplayMode,
@@ -210,6 +233,9 @@ struct BudgetView: View {
                                         } else {
                                             expandedMonths.insert(month)
                                         }
+                                    },
+                                    onToggleCollapsed: {
+                                        toggleCollapsed(month)
                                     },
                                     onEditExpense: { expense in
                                         expenseToEdit = expense
@@ -437,10 +463,12 @@ struct MonthCard: View {
     let month: Int
     let year: Int
     let isExpanded: Bool
+    var isCollapsed: Bool = false
     let searchText: String
     var activeMatchId: UUID? = nil
     var displayMode: BudgetView.ExpenseDisplayMode = .chronological
     let onToggleExpanded: () -> Void
+    var onToggleCollapsed: () -> Void = {}
     let onEditExpense: (Expense) -> Void
     let onDeleteExpense: (Expense) -> Void
     
@@ -467,30 +495,36 @@ struct MonthCard: View {
     }
     
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                monthHeader
-                
-                if !expenses.isEmpty {
-                    if isExpanded && displayMode == .byCategory {
-                        Divider()
-                        expenseListByCategory
-                    } else {
-                        Divider()
-                        categoryBreakdown
+        Group {
+            if isCollapsed {
+                collapsedHeader
+            } else {
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        monthHeader
                         
-                        if isExpanded {
-                            Divider()
-                            expenseList
+                        if !expenses.isEmpty {
+                            if isExpanded && displayMode == .byCategory {
+                                Divider()
+                                expenseListByCategory
+                            } else {
+                                Divider()
+                                categoryBreakdown
+                                
+                                if isExpanded {
+                                    Divider()
+                                    expenseList
+                                }
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    
+                    Divider()
+                    InstitutionChecklistView(store: store, month: month, year: year)
+                        .frame(width: allComplete ? nil : 200)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            
-            Divider()
-            InstitutionChecklistView(store: store, month: month, year: year)
-                .frame(width: allComplete ? nil : 200)
         }
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -502,11 +536,61 @@ struct MonthCard: View {
     }
     
     private var monthHeader: some View {
-        Button {
-            if !expenses.isEmpty {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    onToggleExpanded()
+        HStack(spacing: 0) {
+            Button {
+                if !expenses.isEmpty {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        onToggleExpanded()
+                    }
                 }
+            } label: {
+                HStack {
+                    Text(monthName)
+                        .font(.headline)
+                    
+                    Spacer()
+                    
+                    if expenses.isEmpty {
+                        Text("No expenses")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("\(expenses.count) expense(s)")
+                            .foregroundStyle(.secondary)
+                        
+                        Text(formatCurrency(total))
+                            .font(.headline)
+                            .foregroundStyle(total > 0 ? .primary : .secondary)
+                        
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                    }
+                }
+                .padding()
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            
+            if allComplete {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        onToggleCollapsed()
+                    }
+                } label: {
+                    Image(systemName: "rectangle.compress.vertical")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Collapse month")
+                .padding(.trailing)
+            }
+        }
+    }
+    
+    private var collapsedHeader: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                onToggleCollapsed()
             }
         } label: {
             HStack {
@@ -525,16 +609,16 @@ struct MonthCard: View {
                     Text(formatCurrency(total))
                         .font(.headline)
                         .foregroundStyle(total > 0 ? .primary : .secondary)
-                    
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .foregroundStyle(.secondary)
-                        .font(.caption)
                 }
+                
+                Image(systemName: "rectangle.expand.vertical")
+                    .foregroundStyle(.secondary)
             }
             .padding()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help("Expand month")
     }
     
     private var categoryBreakdown: some View {

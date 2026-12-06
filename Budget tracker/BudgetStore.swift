@@ -96,6 +96,10 @@ class BudgetStore {
         categories.first { $0.id == id }
     }
     
+    var sortedCategories: [Category] {
+        categories.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    
     func expensesForYear(_ year: Int) -> [Expense] {
         expenses.filter { $0.year == year }
     }

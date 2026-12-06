@@ -20,8 +20,26 @@ struct CSVImportView: View {
     @State private var duplicateCandidates: [DuplicateCandidate] = []
     @State private var nonDuplicateRows: [PendingExpense] = []
     
+    @State private var rawHeaders: [String] = []
+    @State private var rawRows: [[String]] = []
+    @State private var colDate: Int?
+    @State private var colAmount: Int?
+    @State private var colNote: Int?
+    @State private var colCategory: Int?
+    @State private var colType: Int?
+    @State private var invertAmounts: Bool = true
+    @State private var detectedSourceName: String?
+    
+    @State private var editableTransactions: [EditableTransaction] = []
+    @State private var pendingNewCategories: [String] = []
+    @State private var showIgnoredRows: Bool = false
+    @State private var newCategoryRowId: UUID?
+    @State private var newCategoryName: String = ""
+    
     enum ImportState {
         case selectFile
+        case mapColumns
+        case editRows
         case mapCategories
         case reviewDuplicates
         case importing
@@ -38,6 +56,10 @@ struct CSVImportView: View {
             switch importState {
             case .selectFile:
                 selectFileView
+            case .mapColumns:
+                mapColumnsView
+            case .editRows:
+                editRowsView
             case .mapCategories:
                 mapCategoriesView
             case .reviewDuplicates:
@@ -50,24 +72,94 @@ struct CSVImportView: View {
                 errorView
             }
         }
-        .frame(minWidth: 550, minHeight: 450)
+        .frame(
+            minWidth: isWideState ? 780 : 520,
+            idealWidth: isWideState ? 980 : 620,
+            maxWidth: .infinity,
+            minHeight: isWideState ? 480 : 430,
+            idealHeight: isWideState ? 680 : 560,
+            maxHeight: .infinity
+        )
+        .sheet(isPresented: Binding(get: { newCategoryRowId != nil }, set: { if !$0 { newCategoryRowId = nil } })) {
+            newCategorySheet
+        }
+        .onDisappear {
+            resetImportSession()
+        }
+        .onAppear {
+            if importState != .selectFile {
+                resetImportSession()
+            }
+        }
+    }
+    
+    private var isWideState: Bool {
+        importState == .editRows || importState == .mapColumns
+    }
+    
+    private var canStartOver: Bool {
+        switch importState {
+        case .mapColumns, .editRows, .mapCategories, .reviewDuplicates, .error:
+            return true
+        case .selectFile, .importing, .complete:
+            return false
+        }
+    }
+    
+    private func resetImportSession() {
+        importState = .selectFile
+        csvData = nil
+        categoryMappings = [:]
+        errorMessage = nil
+        importSummary = nil
+        duplicateCandidates = []
+        nonDuplicateRows = []
+        rawHeaders = []
+        rawRows = []
+        colDate = nil
+        colAmount = nil
+        colNote = nil
+        colCategory = nil
+        colType = nil
+        invertAmounts = true
+        detectedSourceName = nil
+        editableTransactions = []
+        pendingNewCategories = []
+        showIgnoredRows = false
+        newCategoryRowId = nil
+        newCategoryName = ""
     }
     
     private var header: some View {
         HStack {
-            Button("Cancel") {
+            Button(importState == .complete ? "Close" : "Cancel") {
+                resetImportSession()
                 dismiss()
             }
             .keyboardShortcut(.cancelAction)
             
+            if canStartOver {
+                Button("Choose Different File") {
+                    resetImportSession()
+                    selectFile()
+                }
+            }
+            
             Spacer()
             
-            Text("Import Expenses from CSV")
-                .font(.headline)
-            
-            Spacer()
-            
-            if importState == .mapCategories {
+            if importState == .mapColumns {
+                Button("Continue") {
+                    buildEditableTransactions()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(colDate == nil || colAmount == nil)
+            } else if importState == .editRows {
+                Button("Import \(includedRowCount) Expenses") {
+                    importEditedRows()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canImportEditedRows)
+            } else if importState == .mapCategories {
                 Button("Import") {
                     performImport()
                 }
@@ -80,6 +172,7 @@ struct CSVImportView: View {
                 .keyboardShortcut(.defaultAction)
             } else if importState == .complete {
                 Button("Done") {
+                    resetImportSession()
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -165,6 +258,315 @@ struct CSVImportView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
     
+    private var mapColumnsView: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("This CSV doesn't match a known format")
+                    .font(.headline)
+                Text("Tell us which columns to use. Everything else will be ignored.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top)
+            
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
+                GridRow {
+                    Text("Date")
+                        .font(.subheadline.weight(.medium))
+                    columnPicker(selection: $colDate, allowNone: false)
+                }
+                GridRow {
+                    Text("Amount")
+                        .font(.subheadline.weight(.medium))
+                    columnPicker(selection: $colAmount, allowNone: false)
+                }
+                GridRow {
+                    Text("Note")
+                        .font(.subheadline.weight(.medium))
+                    columnPicker(selection: $colNote, allowNone: true)
+                }
+                GridRow {
+                    Text("Category hint")
+                        .font(.subheadline.weight(.medium))
+                    columnPicker(selection: $colCategory, allowNone: true)
+                }
+            }
+            
+            Toggle(isOn: $invertAmounts) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Flip the sign of amounts")
+                    Text("Turn this on when spending is written as a negative number, as most banks do.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.checkbox)
+            
+            Divider()
+            
+            Text("First rows of your file")
+                .font(.subheadline.weight(.medium))
+            
+            ScrollView([.horizontal, .vertical]) {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                    GridRow {
+                        ForEach(rawHeaders.indices, id: \.self) { index in
+                            Text(rawHeaders[index])
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(roleLabel(for: index) == nil ? .secondary : .primary)
+                        }
+                    }
+                    GridRow {
+                        ForEach(rawHeaders.indices, id: \.self) { index in
+                            Text(roleLabel(for: index) ?? "ignored")
+                                .font(.caption2)
+                                .foregroundStyle(roleLabel(for: index) == nil ? Color.secondary.opacity(0.6) : Color.blue)
+                        }
+                    }
+                    ForEach(rawRows.prefix(5).indices, id: \.self) { rowIndex in
+                        GridRow {
+                            ForEach(rawHeaders.indices, id: \.self) { colIndex in
+                                Text(colIndex < rawRows[rowIndex].count ? rawRows[rowIndex][colIndex] : "")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                .padding(8)
+            }
+            .background(Color(nsColor: .controlBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            
+            Spacer()
+        }
+        .padding()
+    }
+    
+    private func columnPicker(selection: Binding<Int?>, allowNone: Bool) -> some View {
+        Picker("", selection: selection) {
+            if allowNone {
+                Text("None").tag(nil as Int?)
+            }
+            ForEach(rawHeaders.indices, id: \.self) { index in
+                Text(rawHeaders[index].isEmpty ? "Column \(index + 1)" : rawHeaders[index])
+                    .tag(index as Int?)
+            }
+        }
+        .labelsHidden()
+        .frame(width: 220)
+    }
+    
+    private func roleLabel(for index: Int) -> String? {
+        if index == colDate { return "Date" }
+        if index == colAmount { return "Amount" }
+        if index == colNote { return "Note" }
+        if index == colCategory { return "Category hint" }
+        return nil
+    }
+    
+    private var editRowsView: some View {
+        VStack(spacing: 0) {
+            editRowsToolbar
+            
+            Divider()
+            
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach($editableTransactions) { $transaction in
+                        if showIgnoredRows || transaction.autoExcludeReason == nil {
+                            EditableTransactionRow(
+                                transaction: $transaction,
+                                existingCategories: store.sortedCategories,
+                                pendingNewCategories: pendingNewCategories,
+                                onRequestNewCategory: {
+                                    newCategoryName = transaction.sourceCategory
+                                    newCategoryRowId = transaction.id
+                                },
+                                onApplyToMatchingSource: { choice in
+                                    applyChoiceToMatchingSource(choice, source: transaction.sourceCategory)
+                                }
+                            )
+                        }
+                    }
+                }
+                .padding()
+            }
+            
+            Divider()
+            
+            editRowsFooter
+        }
+    }
+    
+    private var editRowsToolbar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let source = detectedSourceName {
+                        Text("\(source) statement detected")
+                            .font(.subheadline.weight(.semibold))
+                    } else {
+                        Text("Review and edit before importing")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Text("Assign a category to each expense. Edit dates, amounts, and notes as needed.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                
+                Spacer()
+                
+                Button("Change columns") {
+                    importState = .mapColumns
+                }
+                .font(.caption)
+            }
+            
+            HStack(spacing: 12) {
+                Button("Use CSV categories for unassigned") {
+                    autoAssignFromSourceCategories()
+                }
+                .font(.caption)
+                .disabled(!editableTransactions.contains { $0.include && $0.categoryChoice == .unassigned && !$0.sourceCategory.isEmpty })
+                
+                if ignoredRowCount > 0 {
+                    Divider().frame(height: 14)
+                    
+                    Toggle(isOn: $showIgnoredRows) {
+                        Text("Show \(ignoredRowCount) ignored row(s)")
+                            .font(.caption)
+                    }
+                    .toggleStyle(.checkbox)
+                }
+                
+                Spacer()
+            }
+        }
+        .padding()
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+    
+    private var editRowsFooter: some View {
+        HStack {
+            if unassignedCount > 0 {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .font(.caption)
+                Text("\(unassignedCount) expense(s) still need a category")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .font(.caption)
+                Text("Ready to import")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            
+            Spacer()
+            
+            Text("\(includedRowCount) of \(editableTransactions.count) row(s) selected")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+    
+    private var newCategorySheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("New Category")
+                .font(.headline)
+            
+            TextField("Category name", text: $newCategoryName)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 260)
+            
+            HStack {
+                Spacer()
+                
+                Button("Cancel") {
+                    newCategoryRowId = nil
+                }
+                .keyboardShortcut(.cancelAction)
+                
+                Button("Create") {
+                    confirmNewCategory()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(newCategoryName.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding()
+    }
+    
+    private var ignoredRowCount: Int {
+        editableTransactions.filter { $0.autoExcludeReason != nil }.count
+    }
+    
+    private var includedRowCount: Int {
+        editableTransactions.filter { $0.include }.count
+    }
+    
+    private var unassignedCount: Int {
+        editableTransactions.filter { $0.include && $0.categoryChoice == .unassigned }.count
+    }
+    
+    private var canImportEditedRows: Bool {
+        includedRowCount > 0 && unassignedCount == 0
+    }
+    
+    private func confirmNewCategory() {
+        let name = newCategoryName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, let rowId = newCategoryRowId else { return }
+        
+        let choice: RowCategoryChoice
+        if let existing = store.categories.first(where: { $0.name.lowercased() == name.lowercased() }) {
+            choice = .existing(existing.id)
+        } else {
+            if !pendingNewCategories.contains(where: { $0.lowercased() == name.lowercased() }) {
+                pendingNewCategories.append(name)
+            }
+            choice = .createNew(name)
+        }
+        
+        if let index = editableTransactions.firstIndex(where: { $0.id == rowId }) {
+            editableTransactions[index].categoryChoice = choice
+        }
+        
+        newCategoryRowId = nil
+        newCategoryName = ""
+    }
+    
+    private func applyChoiceToMatchingSource(_ choice: RowCategoryChoice, source: String) {
+        guard !source.isEmpty else { return }
+        for index in editableTransactions.indices where editableTransactions[index].sourceCategory == source {
+            editableTransactions[index].categoryChoice = choice
+        }
+    }
+    
+    private func autoAssignFromSourceCategories() {
+        for index in editableTransactions.indices {
+            guard editableTransactions[index].include,
+                  editableTransactions[index].categoryChoice == .unassigned else { continue }
+            
+            let source = editableTransactions[index].sourceCategory
+            guard !source.isEmpty else { continue }
+            
+            if let existing = store.categories.first(where: { $0.name.lowercased() == source.lowercased() }) {
+                editableTransactions[index].categoryChoice = .existing(existing.id)
+            } else {
+                if !pendingNewCategories.contains(where: { $0.lowercased() == source.lowercased() }) {
+                    pendingNewCategories.append(source)
+                }
+                editableTransactions[index].categoryChoice = .createNew(source)
+            }
+        }
+    }
+    
     private var mapCategoriesView: some View {
         VStack(spacing: 16) {
             if let csvData = csvData {
@@ -182,7 +584,7 @@ struct CSVImportView: View {
                                     get: { categoryMappings[csvCategory] ?? .createNew },
                                     set: { categoryMappings[csvCategory] = $0 }
                                 ),
-                                existingCategories: store.categories
+                                existingCategories: store.sortedCategories
                             )
                         }
                     }
@@ -255,7 +657,7 @@ struct CSVImportView: View {
                     }
                     
                     if summary.rowsSkipped > 0 {
-                        Text("\(summary.rowsSkipped) empty cells skipped")
+                        Text("\(summary.rowsSkipped) row(s) skipped")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -291,10 +693,7 @@ struct CSVImportView: View {
             }
             
             Button("Try Again") {
-                importState = .selectFile
-                errorMessage = nil
-                csvData = nil
-                categoryMappings = [:]
+                resetImportSession()
             }
             .buttonStyle(.borderedProminent)
             
@@ -416,10 +815,13 @@ struct CSVImportView: View {
                 return
             }
             
-            if isTransactionFormat(headers: headers) {
+            switch detectFormat(headers: headers, lines: lines) {
+            case .transactionRows:
                 parseTransactionCSV(headers: headers, lines: lines)
-            } else {
+            case .categoryColumns:
                 parseCategoryColumnsCSV(headers: headers, lines: lines)
+            case .needsMapping:
+                prepareColumnMapping(headers: headers, lines: lines)
             }
             
         } catch {
@@ -428,18 +830,105 @@ struct CSVImportView: View {
         }
     }
     
+    private enum DetectedFormat {
+        case transactionRows
+        case categoryColumns
+        case needsMapping
+    }
+    
+    private func detectFormat(headers: [String], lines: [String]) -> DetectedFormat {
+        if isTransactionFormat(headers: headers) {
+            return .transactionRows
+        }
+        
+        // Format 2 requires the first cell of the first data row to read as a month/year.
+        if lines.count > 1,
+           let firstCell = parseCSVLine(lines[1]).first,
+           parseMonthYear(firstCell) != nil {
+            return .categoryColumns
+        }
+        
+        return .needsMapping
+    }
+    
+    /// Matches the documented "Date,Category,Amount[,Note]" layout only. Wider exports such as
+    /// bank statements fall through to the column-mapping editor instead of being guessed at.
     private func isTransactionFormat(headers: [String]) -> Bool {
-        guard headers.count >= 3 else { return false }
+        guard headers.count == 3 || headers.count == 4 else { return false }
         let normalizedHeaders = headers.map { $0.lowercased().trimmingCharacters(in: .whitespaces) }
         let dateKeywords = ["date", "transaction date", "trans date", "transaction_date"]
         let categoryKeywords = ["category", "type", "description", "cat"]
         let amountKeywords = ["amount", "total", "cost", "price", "value"]
         
-        let hasDate = normalizedHeaders.contains { header in dateKeywords.contains(where: { header.contains($0) }) }
-        let hasCategory = normalizedHeaders.contains { header in categoryKeywords.contains(where: { header.contains($0) }) }
-        let hasAmount = normalizedHeaders.contains { header in amountKeywords.contains(where: { header.contains($0) }) }
+        guard let dateCol = normalizedHeaders.firstIndex(where: { header in dateKeywords.contains(where: { header.contains($0) }) }),
+              let catCol = normalizedHeaders.firstIndex(where: { header in categoryKeywords.contains(where: { header.contains($0) }) }),
+              let amtCol = normalizedHeaders.firstIndex(where: { header in amountKeywords.contains(where: { header.contains($0) }) }) else {
+            return false
+        }
         
-        return hasDate && hasCategory && hasAmount
+        return Set([dateCol, catCol, amtCol]).count == 3
+    }
+    
+    private func isChaseFormat(headers: [String]) -> Bool {
+        let normalized = Set(headers.map { $0.lowercased().trimmingCharacters(in: .whitespaces) })
+        return normalized.contains("transaction date")
+            && normalized.contains("post date")
+            && normalized.contains("description")
+            && normalized.contains("amount")
+    }
+    
+    private static let cardPaymentPatterns = [
+        "automatic payment - thank",
+        "automatic payment thank",
+        "online payment - thank",
+        "payment thank you",
+        "autopay payment"
+    ]
+    
+    private func cardPaymentReason(description: String, type: String) -> String? {
+        let desc = description.lowercased()
+        if Self.cardPaymentPatterns.contains(where: { desc.contains($0) }) {
+            return "Card payment"
+        }
+        if type.lowercased() == "payment" {
+            return "Card payment"
+        }
+        return nil
+    }
+    
+    private func prepareColumnMapping(headers: [String], lines: [String]) {
+        rawHeaders = headers
+        rawRows = lines.dropFirst().map { parseCSVLine($0) }
+        
+        let normalized = headers.map { $0.lowercased().trimmingCharacters(in: .whitespaces) }
+        
+        if isChaseFormat(headers: headers) {
+            detectedSourceName = "Chase"
+            // Chase pre-adjustments: keep Transaction Date / Amount / Category, move
+            // Description into the note, and drop Post Date, Type and Memo.
+            colDate = normalized.firstIndex(of: "transaction date")
+            colAmount = normalized.firstIndex(of: "amount")
+            colNote = normalized.firstIndex(of: "description")
+            colCategory = normalized.firstIndex(of: "category")
+            colType = normalized.firstIndex(of: "type")
+            invertAmounts = true
+            buildEditableTransactions()
+            return
+        }
+        
+        detectedSourceName = nil
+        colType = nil
+        colDate = normalized.firstIndex { $0.contains("date") }
+        colAmount = normalized.firstIndex { header in
+            ["amount", "total", "cost", "price", "value", "debit"].contains(where: { header.contains($0) })
+        }
+        colNote = normalized.firstIndex { header in
+            ["description", "note", "memo", "payee", "merchant", "comment"].contains(where: { header.contains($0) })
+        }
+        colCategory = normalized.firstIndex { $0.contains("category") }
+        invertAmounts = false
+        
+        importState = .mapColumns
     }
     
     private func parseTransactionCSV(headers: [String], lines: [String]) {
@@ -743,6 +1232,147 @@ struct CSVImportView: View {
         return (categoryIdMap, categoriesCreated)
     }
     
+    private func buildEditableTransactions() {
+        guard let dateCol = colDate, let amountCol = colAmount else { return }
+        
+        var transactions: [EditableTransaction] = []
+        
+        for values in rawRows {
+            guard dateCol < values.count, amountCol < values.count else { continue }
+            
+            let dateString = values[dateCol].trimmingCharacters(in: .whitespaces)
+            let rawAmount = values[amountCol].trimmingCharacters(in: .whitespaces)
+            guard !dateString.isEmpty, !rawAmount.isEmpty else { continue }
+            
+            let note = colNote.flatMap { $0 < values.count ? values[$0].trimmingCharacters(in: .whitespaces) : nil } ?? ""
+            let sourceCategory = colCategory.flatMap { $0 < values.count ? values[$0].trimmingCharacters(in: .whitespaces) : nil } ?? ""
+            let typeValue = colType.flatMap { $0 < values.count ? values[$0].trimmingCharacters(in: .whitespaces) : nil } ?? ""
+            
+            let cleanedAmount = rawAmount
+                .replacingOccurrences(of: "$", with: "")
+                .replacingOccurrences(of: ",", with: "")
+            
+            let displayAmount: String
+            if invertAmounts, let parsed = Decimal(string: cleanedAmount) {
+                displayAmount = "\(-parsed)"
+            } else {
+                displayAmount = cleanedAmount
+            }
+            
+            let reason = cardPaymentReason(description: note, type: typeValue)
+            
+            var choice: RowCategoryChoice = .unassigned
+            if let ruleCategory = Self.keywordCategoryRules.first(where: { rule in
+                rule.keywords.contains { note.lowercased().contains($0) }
+            })?.category {
+                choice = categoryChoice(named: ruleCategory)
+            } else if !sourceCategory.isEmpty,
+               let existing = store.categories.first(where: { $0.name.lowercased() == sourceCategory.lowercased() }) {
+                choice = .existing(existing.id)
+            }
+            
+            transactions.append(EditableTransaction(
+                include: reason == nil,
+                dateString: dateString,
+                amountString: displayAmount,
+                note: note,
+                sourceCategory: sourceCategory,
+                categoryChoice: choice,
+                autoExcludeReason: reason
+            ))
+        }
+        
+        editableTransactions = transactions
+        importState = .editRows
+    }
+    
+    private static let keywordCategoryRules: [(keywords: [String], category: String)] = [
+        (["grubhub"], "Eating out"),
+        (["tesla", "evgo", "clipper"], "Transportation")
+    ]
+    
+    private func categoryChoice(named name: String) -> RowCategoryChoice {
+        if let existing = store.categories.first(where: { $0.name.lowercased() == name.lowercased() }) {
+            return .existing(existing.id)
+        }
+        if !pendingNewCategories.contains(where: { $0.lowercased() == name.lowercased() }) {
+            pendingNewCategories.append(name)
+        }
+        return .createNew(name)
+    }
+    
+    private func importEditedRows() {
+        var categoriesCreated = 0
+        var createdIds: [String: UUID] = [:]
+        
+        for name in pendingNewCategories {
+            let isUsed = editableTransactions.contains { $0.include && $0.categoryChoice == .createNew(name) }
+            guard isUsed else { continue }
+            
+            if let existing = store.categories.first(where: { $0.name.lowercased() == name.lowercased() }) {
+                createdIds[name] = existing.id
+            } else {
+                store.addCategory(name: name)
+                if let newCategory = store.categories.last {
+                    createdIds[name] = newCategory.id
+                    categoriesCreated += 1
+                }
+            }
+        }
+        
+        var pendings: [PendingExpense] = []
+        var rowsSkipped = 0
+        
+        for transaction in editableTransactions {
+            guard transaction.include else {
+                rowsSkipped += 1
+                continue
+            }
+            
+            guard let (month, year) = parseTransactionDate(transaction.dateString),
+                  let amount = Decimal(string: transaction.amountString.replacingOccurrences(of: "$", with: "").replacingOccurrences(of: ",", with: "")) else {
+                rowsSkipped += 1
+                continue
+            }
+            
+            let categoryId: UUID
+            let categoryName: String
+            switch transaction.categoryChoice {
+            case .existing(let id):
+                guard let category = store.category(for: id) else {
+                    rowsSkipped += 1
+                    continue
+                }
+                categoryId = id
+                categoryName = category.name
+            case .createNew(let name):
+                guard let id = createdIds[name] else {
+                    rowsSkipped += 1
+                    continue
+                }
+                categoryId = id
+                categoryName = name
+            case .unassigned:
+                rowsSkipped += 1
+                continue
+            }
+            
+            let explicitDate = parseFullDate(transaction.dateString)
+            pendings.append(PendingExpense(
+                amount: amount,
+                categoryId: categoryId,
+                categoryName: categoryName,
+                month: month,
+                year: year,
+                note: transaction.note,
+                dateCreated: explicitDate ?? Date(),
+                hasExplicitDate: explicitDate != nil
+            ))
+        }
+        
+        processPendingExpenses(pendings, categoriesCreated: categoriesCreated, rowsSkipped: rowsSkipped)
+    }
+    
     private func performImport() {
         guard let csvData = csvData else { return }
         
@@ -750,8 +1380,7 @@ struct CSVImportView: View {
         let categoryIdMap = result.map
         let categoriesCreated = result.created
         
-        var pendingDuplicates: [DuplicateCandidate] = []
-        var safePending: [PendingExpense] = []
+        var pendings: [PendingExpense] = []
         var rowsSkipped = 0
         
         for row in csvData.rows {
@@ -761,35 +1390,48 @@ struct CSVImportView: View {
                     continue
                 }
                 
-                let note = row.notes[categoryName] ?? ""
-                let dateCreated = row.dates[categoryName] ?? Date()
-                let pending = PendingExpense(
+                let explicitDate = row.dates[categoryName]
+                pendings.append(PendingExpense(
                     amount: amount, categoryId: categoryId, categoryName: categoryName,
-                    month: row.month, year: row.year, note: note, dateCreated: dateCreated
-                )
-                
-                let matches = store.expensesForMonth(row.month, year: row.year).filter { existing in
-                    existing.amount == amount ||
-                    existing.amount == -amount
-                }
-                
-                if matches.isEmpty {
-                    safePending.append(pending)
-                } else {
-                    pendingDuplicates.append(DuplicateCandidate(pending: pending, matchingExpenses: matches))
-                }
+                    month: row.month, year: row.year,
+                    note: row.notes[categoryName] ?? "",
+                    dateCreated: explicitDate ?? Date(),
+                    hasExplicitDate: explicitDate != nil
+                ))
+            }
+        }
+        
+        processPendingExpenses(pendings, categoriesCreated: categoriesCreated, rowsSkipped: rowsSkipped)
+    }
+    
+    private func processPendingExpenses(_ pendings: [PendingExpense], categoriesCreated: Int, rowsSkipped: Int) {
+        var pendingDuplicates: [DuplicateCandidate] = []
+        var safePending: [PendingExpense] = []
+        
+        let calendar = Calendar.current
+        
+        for pending in pendings {
+            let matches = store.expensesForMonth(pending.month, year: pending.year).filter { existing in
+                guard existing.categoryId == pending.categoryId else { return false }
+                guard existing.amount == pending.amount else { return false }
+                guard pending.hasExplicitDate else { return true }
+                return calendar.isDate(existing.dateCreated, inSameDayAs: pending.dateCreated)
+            }
+            
+            if matches.isEmpty {
+                safePending.append(pending)
+            } else {
+                pendingDuplicates.append(DuplicateCandidate(pending: pending, matchingExpenses: matches))
             }
         }
         
         if pendingDuplicates.isEmpty {
             importState = .importing
-            var expensesImported = 0
             for p in safePending {
                 store.addExpense(amount: p.amount, categoryId: p.categoryId, month: p.month, year: p.year, note: p.note, dateCreated: p.dateCreated)
-                expensesImported += 1
             }
             importSummary = ImportSummary(
-                expensesImported: expensesImported, categoriesCreated: categoriesCreated,
+                expensesImported: safePending.count, categoriesCreated: categoriesCreated,
                 rowsSkipped: rowsSkipped, duplicatesSkipped: 0
             )
             importState = .complete
@@ -861,6 +1503,9 @@ struct PendingExpense {
     let year: Int
     let note: String
     let dateCreated: Date
+    /// True when a specific day came from the CSV rather than defaulting to "now". Month-column
+    /// files carry no day, so duplicate matching falls back to the month for those.
+    var hasExplicitDate: Bool = false
 }
 
 struct DuplicateCandidate: Identifiable {
@@ -868,6 +1513,125 @@ struct DuplicateCandidate: Identifiable {
     let pending: PendingExpense
     let matchingExpenses: [Expense]
     var include: Bool = false
+}
+
+enum RowCategoryChoice: Hashable {
+    case unassigned
+    case existing(UUID)
+    case createNew(String)
+}
+
+struct EditableTransaction: Identifiable {
+    let id = UUID()
+    var include: Bool
+    var dateString: String
+    var amountString: String
+    var note: String
+    var sourceCategory: String
+    var categoryChoice: RowCategoryChoice
+    var autoExcludeReason: String?
+}
+
+struct EditableTransactionRow: View {
+    @Binding var transaction: EditableTransaction
+    let existingCategories: [Category]
+    let pendingNewCategories: [String]
+    let onRequestNewCategory: () -> Void
+    let onApplyToMatchingSource: (RowCategoryChoice) -> Void
+    
+    private var categoryLabel: String {
+        switch transaction.categoryChoice {
+        case .unassigned:
+            return "Choose category"
+        case .existing(let id):
+            return existingCategories.first { $0.id == id }?.name ?? "Unknown"
+        case .createNew(let name):
+            return "\(name) (new)"
+        }
+    }
+    
+    private var isUnassigned: Bool {
+        transaction.categoryChoice == .unassigned
+    }
+    
+    var body: some View {
+        HStack(spacing: 10) {
+            Toggle("", isOn: $transaction.include)
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+            
+            TextField("Date", text: $transaction.dateString)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 92)
+            
+            TextField("Amount", text: $transaction.amountString)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 80)
+                .multilineTextAlignment(.trailing)
+            
+            TextField("Note", text: $transaction.note)
+                .textFieldStyle(.roundedBorder)
+                .frame(minWidth: 180)
+            
+            Menu {
+                ForEach(existingCategories) { category in
+                    Button(category.name) {
+                        transaction.categoryChoice = .existing(category.id)
+                    }
+                }
+                
+                if !pendingNewCategories.isEmpty {
+                    Divider()
+                    ForEach(pendingNewCategories.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, id: \.self) { name in
+                        Button("\(name) (new)") {
+                            transaction.categoryChoice = .createNew(name)
+                        }
+                    }
+                }
+                
+                Divider()
+                
+                Button("New Category…") {
+                    onRequestNewCategory()
+                }
+                
+                if !transaction.sourceCategory.isEmpty && !isUnassigned {
+                    Divider()
+                    Button("Apply to all \"\(transaction.sourceCategory)\" rows") {
+                        onApplyToMatchingSource(transaction.categoryChoice)
+                    }
+                }
+            } label: {
+                Text(categoryLabel)
+                    .lineLimit(1)
+                    .foregroundStyle(isUnassigned ? Color.orange : Color.primary)
+            }
+            .frame(width: 170)
+            
+            if let reason = transaction.autoExcludeReason {
+                Text(reason)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.12))
+                    .clipShape(Capsule())
+            } else if !transaction.sourceCategory.isEmpty {
+                Text(transaction.sourceCategory)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .frame(width: 110, alignment: .leading)
+            } else {
+                Spacer().frame(width: 110)
+            }
+        }
+        .opacity(transaction.include ? 1 : 0.45)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
 }
 
 struct CategoryMappingRow: View {
@@ -1010,7 +1774,7 @@ struct DuplicateReviewRow: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("CSV: \(candidate.pending.categoryName)")
                                 .font(.subheadline.weight(.medium))
-                            Text("\(formatCurrency(candidate.pending.amount)) — \(monthName) \(candidate.pending.year)")
+                            Text("\(formatCurrency(candidate.pending.amount)) — \(candidate.pending.hasExplicitDate ? formatDate(candidate.pending.dateCreated) : "\(monthName) \(candidate.pending.year)")")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             if !candidate.pending.note.isEmpty {

@@ -144,7 +144,7 @@ struct AddExpenseView: View {
             Picker("Category", selection: $selectedCategoryId) {
                 Text("Select a category")
                     .tag(nil as UUID?)
-                ForEach(store.categories) { category in
+                ForEach(store.sortedCategories) { category in
                     Text(category.name)
                         .tag(category.id as UUID?)
                 }

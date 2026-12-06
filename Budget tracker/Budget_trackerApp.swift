@@ -37,7 +37,17 @@ struct Budget_trackerApp: App {
                 .keyboardShortcut("e", modifiers: [.command, .shift])
             }
         }
+        
+        Window("Import Expenses from CSV", id: WindowID.csvImport) {
+            CSVImportView(store: store)
+        }
+        .defaultSize(width: 660, height: 560)
+        .windowResizability(.contentMinSize)
     }
+}
+
+enum WindowID {
+    static let csvImport = "csv-import"
 }
 
 extension Notification.Name {
